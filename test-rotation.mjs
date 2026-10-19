@@ -88,6 +88,21 @@ function quotaStream(resetTime) {
     },
   })
 }
+/** Kimi coding 的真实形态：HTTP 403 + 正文说"每周额度用尽"（无重置时间戳）。 */
+function weeklyQuotaStream() {
+  return async () => ({
+    [Symbol.asyncIterator]: async function* () {
+      yield {
+        type: 'error',
+        error: {
+          code: 'AUTH', // pi-ai 对 401/403 的归类
+          errorMessage: "403: {\"error\":{\"type\":\"permission_error\",\"message\":\"You've reached your weekly (7-day) usage limit. Your quota will reset when the current 7-day window ends.\"}}",
+        },
+      }
+    },
+  })
+}
+
 /** 传输层/凭据失败：以抛错下发。 */
 function throwStream(message, code) {
   return async () => ({
@@ -239,6 +254,24 @@ check('S1 冷却中,S2 干净', h11.keys[0].cooling === true && h11.keys[1].cool
 await drain(await send('test-prov')) // S2 再次成功
 h11 = keyHealthSnapshot()['test-prov']
 check('成功路径不产生新失败/冷却', h11.keys[1].failures === 0 && h11.keys[1].cooling === false)
+
+console.log('— 测试 12: 403 + 周额度文案（Kimi 真实形态）→ 必须判成 QUOTA 并长期冷却 —')
+// pi-ai 会把 HTTP 403 归成 AUTH；但正文明确说"每周额度用尽"，属于可恢复的
+// 配额问题。旧实现信 code 不信文案，于是主 Key 永远不进冷却，每轮都撞一次，
+// 用户看到的就是"隔一阵就报 API 密钥无效"。
+captured.length = 0
+store['llm-pi-ai'].providers['test-prov'].keyPool.keys = ['Bearer W1', 'Bearer W2']
+currentImpl = weeklyQuotaStream()
+await drain(await send('test-prov')) // W1 → 周额度
+let h12 = keyHealthSnapshot()['test-prov']
+check('周额度文案判成 QUOTA（不是 AUTH）', h12.keys[0].lastErrorCode === 'QUOTA', JSON.stringify(h12.keys[0]))
+check('周额度 Key 进入冷却', h12.keys[0].cooling === true, JSON.stringify(h12.keys[0]))
+// 冷却期应当远大于 1 小时（按周估），而不是每小时重撞一次
+currentImpl = okStream()
+await drain(await send('test-prov')) // 跳过 W1 → W2 成功
+await drain(await send('test-prov')) // 仍应跳过 W1
+const auths12 = captured.map((c) => c.headers.Authorization)
+check('后续请求不再落到已耗尽的主 Key', auths12.slice(1).every((a) => a !== 'Bearer W1'), JSON.stringify(auths12))
 
 console.log(`\n结果: ${pass} 通过, ${fail} 失败`)
 process.exit(fail === 0 ? 0 : 1)

@@ -42,9 +42,17 @@ const KEY_SUSPECT_CODES = new Set(['INVALID_CREDENTIAL', 'QUOTA', 'RATE_LIMIT'])
 // 服务端 429 里带「每周/每月使用上限 … 将在 <时间> 重置」这类消息时，该 Key
 // 在重置时间前不会再成功。把它临时移出轮询（pick 跳过），到点自动回到池里。
 // 无重置时间时按默认冷却期处理。
-const QUOTA_MESSAGE_PATTERN = /quota|usage[\s_-]*limit|insufficient|exceeded|exhausted|使用上限|额度|配额|限额|余额/i
+// "额度耗尽"的措辞各家差别很大，漏一个就会把配额问题误判成鉴权问题：
+//   - Kimi coding："You've reached your weekly (7-day) usage limit"
+//   - Anthropic："reached its monthly spend limit"
+//   - 通用：quota / credit / balance / 配额 / 余额 …
+const QUOTA_MESSAGE_PATTERN = /quota|usage[\s_-]*limit|spend[\s_-]*limit|rate[\s_-]*limit|insufficient|exceeded|exhausted|credit|balance|billing|使用上限|额度|配额|限额|余额|欠费/i
 const RESET_TIME_PATTERN = /(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})/
 const DEFAULT_QUOTA_COOLDOWN_MS = 60 * 60 * 1000
+/** 周额度用满后的默认冷却：等到下一个 7 天窗口，而不是 1 小时后重试。 */
+const WEEKLY_QUOTA_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000
+/** 月额度用满后的默认冷却。 */
+const MONTHLY_QUOTA_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000
 
 /** 从错误消息解析重置时间；解析失败返回 undefined。接受 '2026-09-09 21:15:14' 这类本地时间。 */
 function parseResetAt(message) {
@@ -52,6 +60,23 @@ function parseResetAt(message) {
   if (match === null) return undefined
   const t = Date.parse(match[1].replace(' ', 'T'))
   return Number.isFinite(t) ? t : undefined
+}
+
+/**
+ * 没有明确重置时间时，按额度周期估一个冷却期。
+ *
+ * 很多服务端（Kimi coding 就是）只说"你已达到每周额度，窗口结束后重置"，
+ * 不给具体时间戳。按 1 小时冷却会让这个 Key 每小时被重试一次、每次都失败，
+ * 用户看到的就是"隔一阵就报一次密钥无效"。按周/月估虽然保守，但结果是
+ * **不再周期性失败**，真正到点后 Pool 仍会自动把它放回来。
+ * @param message - 错误原文
+ * @returns 冷却毫秒数
+ */
+function quotaCooldownMs(message) {
+  const text = String(message ?? '')
+  if (/(?:7[\s-]?day|seven[\s-]?day|weekly|per week|本周|每周|7天|七日)/i.test(text)) return WEEKLY_QUOTA_COOLDOWN_MS
+  if (/(?:monthly|per month|this month|每月|月度|30\s*天)/i.test(text)) return MONTHLY_QUOTA_COOLDOWN_MS
+  return DEFAULT_QUOTA_COOLDOWN_MS
 }
 
 /**
@@ -75,15 +100,27 @@ function maskKey(value) {
  * pi-ai 的流内 error 事件只有 errorMessage 没有 code，这里按
  * dsh-llm-pi-ai classifyPiAiError 的口径做消息级兜底分类（含中文配额文案）。
  */
+/**
+ * 归类一次失败。
+ *
+ * **故意先看文案、后看 code**：上游适配器会把"HTTP 403 + 配额耗尽"这类错误
+ * 归成 `AUTH`（对 pi-ai 来说 401/403 都算鉴权失败），但对我们来说这是
+ * **可恢复的配额问题**——主 Key 用满后应当移出轮询，而不是当成坏 Key。
+ * 只信 code 会让主 Key 永远被判 AUTH、永远不进冷却，于是每次轮到它就失败，
+ * 用户看到的就是"隔几次就报一次密钥无效"。
+ * @param error - 适配器抛出的错误
+ * @returns 错误码（QUOTA / AUTH / RATE_LIMIT / SERVER / TIMEOUT / UNKNOWN…）
+ */
 function errorCodeOf(error) {
+  const message = String(error?.message ?? error?.errorMessage ?? error?.failure?.message ?? '')
+  // 先按文案判配额/限流：这两类可恢复，优先级高于上游给的 code。
+  if (QUOTA_MESSAGE_PATTERN.test(message)) return 'QUOTA'
+  if (/\brate.?limit/i.test(message)) return 'RATE_LIMIT'
   const code = error?.code ?? error?.failure?.code
   if (typeof code === 'string' && code.length > 0) return code
-  const message = String(error?.message ?? error?.errorMessage ?? error?.failure?.message ?? '')
   if (message.length === 0) return 'UNKNOWN'
-  if (/\b429\b/.test(message) && QUOTA_MESSAGE_PATTERN.test(message)) return 'QUOTA'
-  if (QUOTA_MESSAGE_PATTERN.test(message)) return 'QUOTA'
   if (/\b(?:401|403)\b/.test(message)) return 'AUTH'
-  if (/\b429\b|rate.?limit/i.test(message)) return 'RATE_LIMIT'
+  if (/\b429\b/.test(message)) return 'RATE_LIMIT'
   if (/\b5\d\d\b/.test(message)) return 'SERVER'
   if (/time(?:d)?\s*out|timeout/i.test(message)) return 'TIMEOUT'
   return 'UNKNOWN'
@@ -136,8 +173,9 @@ class KeyRotator {
     entry.lastFailedAt = new Date().toISOString()
     if (code === 'QUOTA') {
       const resetAt = parseResetAt(message)
-      // 重置时间已过（服务端时钟偏差/重试旧错误）→ 立即可用；无重置时间 → 默认冷却期
-      entry.cooldownUntil = resetAt !== undefined ? resetAt : Date.now() + DEFAULT_QUOTA_COOLDOWN_MS
+      // 重置时间已过（服务端时钟偏差/重试旧错误）→ 立即可用；
+      // 无重置时间 → 按额度周期估（周额度就等到下周，别每小时撞一次）
+      entry.cooldownUntil = resetAt !== undefined ? resetAt : Date.now() + quotaCooldownMs(message)
     }
   }
   /** 记一次成功：清除该 Key 的冷却与疑似状态（额度恢复或误判时自愈）。 */
