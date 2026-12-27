@@ -9,7 +9,7 @@ Typical uses:
 - OpenCode Zen's free tier rejects non-opencode `User-Agent` values (HTTP 429/403). With this plugin, add `User-Agent: opencode/1.18.18` to the `opencode` provider and it works reliably.
 - Configure several API keys for one provider; the plugin rotates them round-robin to get around single-key rate limits.
 
-Package name: `@Kinsman4249/dsh-llm-pi-ai-headers` (upstream package `dsh-llm-pi-ai-headers`).
+Package name: `@Kinsman4249/dsh-llm-pi-ai-headers` (upstream package `dsh-llm-pi-ai-headers`). Upstream source: [xsluck/dsh-llm-pi-ai-headers](https://github.com/xsluck/dsh-llm-pi-ai-headers).
 
 ## Changes in this fork
 
