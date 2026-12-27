@@ -7,7 +7,7 @@
 # on every omlx-tunnel request; no token is stored in this file.
 - insert:
     - id: llm-pi-ai-headers
-      name: dsh-llm-pi-ai-headers
+      name: '@Kinsman4249/dsh-llm-pi-ai-headers'
       config:
         cloudflareAccess:
           enabled: true

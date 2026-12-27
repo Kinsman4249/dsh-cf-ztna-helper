@@ -1,5 +1,6 @@
-# 本地开发产物（peer 依赖安装、打包输出）
+# Local development outputs (peer dependency install, pack output)
 node_modules/
 *.tgz
 pnpm-lock.yaml
 pnpm-workspace.yaml
+handoff.md

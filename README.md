@@ -1,90 +1,93 @@
 # dsh-llm-pi-ai-headers
 
-让 dsh 支持**按提供商配置自定义请求头**、**Key 轮询（Round-Robin 多 Key 轮换）**，同时**保留官方 `llm-pi-ai` 适配器**。
+Let dsh support per-provider custom request headers and key-pool round-robin rotation while keeping the official `llm-pi-ai` adapter.
 
-旧版插件会禁用并替换官方适配器，因此必须自己解析 SSE 流，承担了参数截断 400、`reasoning_content` 回传等契约风险。本版本改为 B 方案：官方适配器完全保留（流解析、reasoning 回传、工具调用、上下文窗口判定等全部由官方 pi-ai 处理），本插件只做两件事--把官方适配器因 attribution 保留名过滤而丢掉的 `user-agent` 在请求最后一层补回去；按配置轮询多个 API Key 注入指定请求头。
+Older versions of this plugin disabled and replaced the official adapter, so they had to parse SSE streams themselves and carried contract risks like truncated arguments causing 400s and `reasoning_content` pass-back. This version uses the B approach: the official adapter stays intact (stream parsing, reasoning pass-back, tool calls, context-window checks, and the rest are all handled by the official pi-ai), and the plugin only does two things. It puts back the `user-agent` that the official adapter drops when filtering attribution headers at the last layer of the request, and it rotates multiple API keys into configured request headers.
 
-典型用途：
-- OpenCode Zen 免费层会拒绝非 opencode 的 `User-Agent`（HTTP 429/403）。装上本插件后，给 `opencode` 提供商加一条 `User-Agent: opencode/1.18.18` 即可稳定使用。
-- 同一提供商配置多个 API Key，插件按 Round-Robin 自动轮询，突破单 Key 限流。
+Typical uses:
 
-## 功能
+- OpenCode Zen's free tier rejects non-opencode `User-Agent` values (HTTP 429/403). With this plugin, add `User-Agent: opencode/1.18.18` to the `opencode` provider and it works reliably.
+- Configure several API keys for one provider; the plugin rotates them round-robin to get around single-key rate limits.
 
-- **按提供商配置请求头**：编辑器出现在设置侧边栏「模型扩展」分节（位于「模型」与「插件」之间）
-- **Key 轮询（Round-Robin）**：为同一提供商配置多个 API Key，每次请求按顺序轮询选取下一个注入指定请求头（默认 `Authorization`），适用于多 Key 限流轮换场景
-- **按提供商配置重试策略**：同一分节可编辑官方 `retryPolicy`-模式（限次数/无限重试）、最大重试次数、可重试错误码（中文标签多选 + 自定义错误码）、退避参数（初始延迟/最大延迟/抖动比例），并支持一键恢复默认
-- **配置入口保持官方原样**：写的是官方 `llm-pi-ai.providers.<route>.headers` / `.retryPolicy` 字段，`settings.yaml` 手写与 UI 编辑完全等价；Models 页面、设置页面均为官方原样
-- **User-Agent 自动补回**：官方适配器把 `user-agent` 当作 attribution 保留头过滤掉（`requestHeaders()`），本插件在底层 pi-ai 的 `transformHeaders` 钩子（所有头合并完成之后）把它补进最终请求头；其余自定义头官方原样发送
-- **官方适配器全部能力保留**：reasoning 回传、SSE 解析、工具调用、上下文窗口判定等，与未装插件时完全一致
-- 中英双语
+Package name: `@Kinsman4249/dsh-llm-pi-ai-headers` (upstream package `dsh-llm-pi-ai-headers`).
 
-## 标准安装（推荐，升级不用重跑）
+## Features
 
-这是面向更多用户的首选方式。插件做成标准 dsh 包：
+- Per-provider request headers: the editor appears in the Settings sidebar "Model Extensions" section, between "Models" and "Plugins".
+- Key round-robin: configure multiple API keys for one provider; each request picks the next key in order and injects it into the chosen header (default `Authorization`). This fits multi-key rate-limit rotation.
+- Per-provider retry policy: the same section edits the official `retryPolicy` fields - mode (limited or unlimited retries), max retries, retryable error codes (multi-select Chinese labels plus custom codes), and backoff parameters (initial delay, max delay, jitter ratio) - with one-click restore to defaults.
+- Official config entry stays unchanged: it writes the official `llm-pi-ai.providers.<route>.headers` / `.retryPolicy` fields, so hand-written `settings.yaml` and UI edits are equivalent. The Models page and Settings page stay as official as before.
+- Automatic User-Agent restoration: the official adapter filters `user-agent` as a reserved attribution header (`requestHeaders()`). This plugin restores it in the lower pi-ai `transformHeaders` hook after all headers are merged, so it reaches the final request headers; other custom headers are sent as the official stack sends them.
+- Full official adapter capability: reasoning pass-back, SSE parsing, tool calls, context-window checks, and the rest behave exactly as they do without the plugin.
+- Chinese and English UI.
 
-- `cordis.patch.yml` **不修改**官方 `llm-pi-ai` 适配器，仅插入本插件
-- 前端通过官方 `settings.section` 槽位注册，显示为设置侧边栏「模型扩展」分节
-- **不修改任何官方 dsh 客户端 bundle**，因此 dsh 升级后无需重装/重跑
+## Standard install (recommended; upgrades don't need a rerun)
 
-### 方式一：已发布到 npm（示例）
+This is the preferred path for most users. The plugin is a standard dsh package:
+
+- `cordis.patch.yml` doesn't modify the official `llm-pi-ai` adapter; it only inserts this plugin.
+- The frontend registers through the official `settings.section` slot and shows as the Settings sidebar "Model Extensions" section.
+- It doesn't modify any official dsh client bundle, so dsh upgrades don't require reinstalling or rerunning anything.
+
+### Option 1: published to npm (example)
 
 ```bash
-dsh plugin --profile web add dsh-llm-pi-ai-headers
+dsh plugin --profile web add @Kinsman4249/dsh-llm-pi-ai-headers
 ```
 
-然后重启 dsh web，浏览器硬刷新即可。
+Then restart dsh web and hard-refresh the browser.
 
-### 方式二：直接从 Git 安装（不需要先 clone）
+### Option 2: install directly from Git (no clone needed)
 
 ```bash
-# 最常见：直接装 GitHub 仓库
-dsh plugin --profile web add "git+https://github.com/xsluck/dsh-llm-pi-ai-headers.git"
+# Most common: install the GitHub repo directly
+dsh plugin --profile web add "git+https://github.com/Kinsman4249/dsh-llm-pi-ai-headers.git"
 
-# 也可以指定 tag / 分支 / commit
-dsh plugin --profile web add "github:xsluck/dsh-llm-pi-ai-headers#v0.3.0"
-dsh plugin --profile web add "git+https://github.com/xsluck/dsh-llm-pi-ai-headers.git#main"
+# You can also pick a tag / branch / commit
+dsh plugin --profile web add "github:Kinsman4249/dsh-llm-pi-ai-headers#v0.7.0"
+dsh plugin --profile web add "git+https://github.com/Kinsman4249/dsh-llm-pi-ai-headers.git#main"
 ```
 
-dsh 内部走 pnpm，所以 pnpm 支持的 git 依赖写法都可用。装完后同样重启 dsh web，浏览器硬刷新。
+dsh uses pnpm internally, so any git dependency syntax pnpm supports works. After installing, restart dsh web and hard-refresh the browser.
 
-### 方式三：本地仓库安装
+### Option 3: install from a local repo
 
 ```bash
-git clone https://github.com/xsluck/dsh-llm-pi-ai-headers.git
+git clone https://github.com/Kinsman4249/dsh-llm-pi-ai-headers.git
 cd dsh-llm-pi-ai-headers
 
-# 把本目录作为本地包装进 web profile
+# Add this directory as a local package to the web profile
 dsh plugin --profile web add "file:."
 ```
 
-或者手动在 profile 里引入：
+Or add it manually to the profile:
 
 ```bash
 cd ~/.dsh/profiles/web
 pnpm add "file:/path/to/dsh-llm-pi-ai-headers"
 ```
 
-重启 dsh 后，请求头编辑器出现在：
+After restarting dsh, the request-header editor appears under:
 
 ```text
-设置 → 模型扩展
+Settings -> Model Extensions
 ```
 
-### 从旧版迁移到标准安装（重要）
+### Migrating from the old install to the standard install (important)
 
-如果你之前用过 `node install.mjs`，请先清理旧的手工补丁，否则旧 `file:///.../src/llm-pi-ai.mjs` 条目会覆盖标准包：
+If you used `node install.mjs` before, clean up the old manual patches first; otherwise the old `file:///.../src/llm-pi-ai.mjs` entry overrides the standard package:
 
 ```bash
-# 在旧版目录里执行，会还原前端备份并删除旧 cordis 条目
+# Run in the old directory; restores the frontend backup and removes the old cordis entries
 node uninstall.mjs --purge
 
-# 然后重新安装标准包
-dsh plugin --profile web add dsh-llm-pi-ai-headers
-# 或本地安装：
+# Then reinstall the standard package
+dsh plugin --profile web add @Kinsman4249/dsh-llm-pi-ai-headers
+# Or install locally:
 dsh plugin --profile web add "file:."
 ```
 
-或者手动从 `~/.dsh/profiles/web/cordis.patch.yml` 中删除这两段旧条目：
+Or manually remove these two old entries from `~/.dsh/profiles/web/cordis.patch.yml`:
 
 ```yaml
 - id: llm-pi-ai
@@ -95,154 +98,152 @@ dsh plugin --profile web add "file:."
       name: 'file:///.../src/llm-pi-ai.mjs'
 ```
 
-删除后重启 dsh web 即可。
+Remove them, restart dsh web, and you're done.
 
-## 旧版安装（离线 patch，仅建议现有用户保留）
+## Old install (offline patch; keep only for existing users)
 
-> 旧版 `install.mjs` 会修改官方 `dsh-client-ui-settings-models/lib/client.js`。
-> 如果 dsh 升级覆盖了该文件，需要重跑 `node install.mjs`。**新用户请优先使用上面的标准安装。**
+The old `install.mjs` modifies the official `dsh-client-ui-settings-models/lib/client.js`. If a dsh upgrade overwrites that file, you need to rerun `node install.mjs`. New users should use the standard install above.
 
-需要 Node.js 18+。**先停止 dsh web 服务**（或忽略，重启时生效），然后：
+Requires Node.js 18+. Stop dsh web first (or ignore this; it takes effect on restart), then:
 
 ```bash
-# 方式一：clone 仓库后直接安装
-git clone https://github.com/xsluck/dsh-llm-pi-ai-headers.git
+# Option 1: clone the repo and install directly
+git clone https://github.com/Kinsman4249/dsh-llm-pi-ai-headers.git
 cd dsh-llm-pi-ai-headers
 node install.mjs
 
-# 方式二：只复制文件到目标机（无 git）
-# 把整个目录拷过去，进目录执行 node install.mjs
+# Option 2: copy files to the target machine (no git)
+# Copy the whole directory over, enter it, and run node install.mjs
 ```
 
-旧版安装脚本会自动：
+The old install script automatically:
 
-1. 定位 dsh 数据目录（默认 `~/.dsh`，可用 `--home` 覆盖）并写入插件文件
-   `profiles/web/src/llm-pi-ai.mjs`
-2. 合并 `profiles/web/cordis.patch.yml`：禁用官方 `llm-pi-ai`，插入替换插件（幂等，可重复执行）
-3. 定位 dsh 客户端包（`dsh-client-ui-settings-models/lib/client.js`，从 profiles 的符号链接解析）并打前端补丁（首次会备份原文件为 `client.js.dsh-zen.bak`；dsh 升级后重跑本脚本即重新打补丁）
+1. Locates the dsh data directory (default `~/.dsh`, override with `--home`) and writes the plugin file `profiles/web/src/llm-pi-ai.mjs`.
+2. Merges `profiles/web/cordis.patch.yml`: disables the official `llm-pi-ai` and inserts the replacement plugin (idempotent, safe to rerun).
+3. Locates the dsh client package (`dsh-client-ui-settings-models/lib/client.js`, resolved through profile symlinks) and applies the frontend patch (the first run backs up the original as `client.js.dsh-zen.bak`; rerun the script after a dsh upgrade to reapply the patch).
 
-> 注意：旧版安装得到的是**替换适配器**的实现，功能与标准版不同（见上文「功能」）。新用户不要用旧版。
+Note: the old install gives you a replacement-adapter implementation, so its behavior differs from the standard version (see "Features" above). New users shouldn't use it.
 
-### 旧版参数
+### Old install arguments
 
-| 参数 | 说明 |
-| --- | --- |
-| `--home <dir>` | dsh 数据目录，默认 `$HOME/.dsh`（Windows 为 `%USERPROFILE%\.dsh`） |
-| `--client <file>` | 显式指定前端 bundle 路径（自动定位失败时用） |
-| `--skip-client` | 只装服务端插件，不打前端补丁 |
-| `--client-only` | 只打前端补丁，不动配置（测试用） |
+| Argument | Meaning |
+|---|---|
+| `--home <dir>` | dsh data directory, default `$HOME/.dsh` (Windows: `%USERPROFILE%\.dsh`) |
+| `--client <file>` | Explicit frontend bundle path (use when auto-location fails) |
+| `--skip-client` | Install only the server plugin, no frontend patch |
+| `--client-only` | Apply only the frontend patch, no config changes (for testing) |
 
-环境变量 `DSH_HOME` 也可指定数据目录。
+The `DSH_HOME` environment variable can also set the data directory.
 
-## 使用
+## Usage
 
-1. 重启 dsh web 进程
-2. 浏览器硬刷新（Ctrl+F5）
-3. 打开 **设置 → 模型扩展**
-4. 选择提供商 → 添加请求头，例如：
+1. Restart the dsh web process.
+2. Hard-refresh the browser (Ctrl+F5).
+3. Open Settings -> Model Extensions.
+4. Pick a provider and add request headers, for example:
 
    | Key | Value |
-   | --- | --- |
+   |---|---|
    | `User-Agent` | `opencode/1.18.18` |
    | `X-Custom` | `your-value` |
 
-5. **Key 轮询：自动启用**。在「模型」页为该提供商保存的主 Key 会自动作为轮询池的 **1 号位**，无需在这里重复粘贴。只需追加额外 Key，它们依次排在主 Key 之后；请求头默认 `Authorization`。自定义请求头与本功能互不干扰
-6. 如需调整失败重试：在下方「重试策略」区修改模式/次数，用中文标签**勾选**可重试错误码（可另填自定义码），并调整退避参数（默认限次数 2 次，可一键恢复默认）
-7. 保存
+5. Key round-robin is enabled automatically. The main key you saved for that provider on the Models page automatically becomes slot 1 in the pool; you don't need to paste it again here. Just add extra keys, which queue after the main key. The header defaults to `Authorization`. Custom request headers and key rotation don't interfere with each other.
+6. To adjust retry behavior, change the mode and count in the "Retry policy" section below, check retryable error codes with the Chinese labels (or add custom codes), and adjust backoff parameters (default limited mode with 2 retries; one-click restore defaults).
+7. Save.
 
-请求头合并顺序：官方 `attributionHeaders`（身份头）→ `Authorization` → `headers`（settings.yaml / UI 写入，官方原样发送，其中 `user-agent` 被官方过滤）→ 本插件 `transformHeaders` 把 `user-agent` 补回 + Key 轮询注入（最终覆盖）。轮到主 Key 时插件**不**改写认证头，官方适配器按 `apiKeyEnv` 从凭据库取值。
+Header merge order: official `attributionHeaders` (identity headers) -> `Authorization` -> `headers` (written by settings.yaml / UI and sent as the official stack sends them; `user-agent` is filtered there) -> this plugin's `transformHeaders` restores `user-agent` and injects the rotated key (final override). When the turn lands on the main key, the plugin doesn't rewrite the auth header; the official adapter reads the credential store by `apiKeyEnv`.
 
-### Key 轮询（主 Key 自动入池）
+### Key round-robin (main key joins the pool automatically)
 
-只要提供商在「模型」页配好主 Key（`apiKeyEnv`），该提供商就**已经**处于轮询状态-1 号位是那把主 Key。在扩展页追加的 Key 依次排队：
+As soon as a provider has a main key configured on the Models page (`apiKeyEnv`), it's already in rotation mode - slot 1 is that main key. Keys added on the Extensions page queue after it:
 
 ```yaml
-# settings.yaml 等价写法（也可通过 UI 配置）
+# Equivalent settings.yaml form (also configurable through the UI)
 llm-pi-ai:
   providers:
     my-provider:
-      apiKeyEnv: MY_PROVIDER_API_KEY   # 模型页保存的主 Key = 轮询池 1 号位
+      apiKeyEnv: MY_PROVIDER_API_KEY   # main key saved on Models = pool slot 1
       keyPool:
-        headerName: Authorization      # 注入的请求头名，默认 Authorization
-        keys:                          # 追加的 Key，排在主 Key 之后
+        headerName: Authorization      # header to inject, default Authorization
+        keys:                          # extra keys, queued after the main key
           - "sk-key-bbb-second"
           - "sk-key-ccc-third"
 ```
 
-请求顺序：第 1 次 → 主 Key（凭据库），第 2 次 → `sk-key-bbb`，第 3 次 → `sk-key-ccc`，第 4 次 → 主 Key……
+Request order: request 1 -> main key (credential store), request 2 -> `sk-key-bbb`, request 3 -> `sk-key-ccc`, request 4 -> main key, and so on.
 
-- **主 Key 不落盘**：`settings.yaml` 里只有 `apiKeyEnv` 引用名，主 Key 本身始终留在凭据库；轮询轮到它时插件跳过注入，走官方 auth 通路。
-- **想关掉轮询**：取消勾选并保存会写入 `keyPool.enabled: false`（显式关闭，而不是删除配置，重新勾选即恢复）。
-- 只有追加 Key、没有模型页主 Key 的提供商同样可用（池子就是这些 Key）。
+- The main key isn't written to disk: `settings.yaml` only holds the `apiKeyEnv` reference name, and the key itself stays in the credential store. When rotation lands on it, the plugin skips injection and uses the official auth path.
+- To turn rotation off: uncheck and save; it writes `keyPool.enabled: false` (an explicit off switch, not a deleted config). Check it again to restore.
+- Providers with only extra keys and no Models-page main key work too; the pool is just those keys.
 
-### 额度耗尽自动暂停 / 自动回池
+### Quota exhaustion: auto-pause and auto-return
 
-服务端返回 `429 {"code":"1310","message":"您已达到每周/每月使用上限，您的限额将在 2026-09-09 21:15:14 重置。"}` 这类额度错误时：
+When the server returns a quota error like `429 {"code":"1310","message":"You have reached the weekly/monthly usage limit; your limit resets at 2026-09-09 21:15:14."}`:
 
-1. 插件把它归类为 `QUOTA`（识别中文「使用上限 / 额度 / 配额 / 限额 / 余额」等文案），而不是临时的 `RATE_LIMIT`
-2. 该 Key **立即移出轮询**，后续请求只在剩下的 Key 之间轮转
-3. 解析消息里的重置时间；到点**自动回池**，无需重启、无需人工操作
-4. 消息里没有重置时间时按默认 1 小时冷却；重置时间已过去（如重试旧错误）则立即可用
-5. 全部 Key 都在冷却时，仍会选出最早解冻的那把发出请求（宁可试一次，也不让请求无声失败）
-6. 该 Key 之后请求成功 → 冷却与疑似标记立即清除（误判自愈）
+1. The plugin classifies it as `QUOTA` (recognizing quota wording such as usage limit, quota, limit, balance, and the Chinese equivalents), not a temporary `RATE_LIMIT`.
+2. That key is removed from rotation immediately; later requests rotate only among the remaining keys.
+3. It parses the reset time from the message; when the time arrives, the key returns to the pool automatically, with no restart or manual action.
+4. If the message has no reset time, the key cools down for a default 1 hour. If the reset time already passed (retrying an old error, for example), the key is available immediately.
+5. When all keys are cooling down, the plugin still picks the earliest one to unfreeze and sends the request (better to try once than to fail the request silently).
+6. If that key later succeeds, the cooldown and suspected-failure mark clear immediately (self-healing after a false call).
 
-> Warning: 注意：`keyPool.keys` 以**明文**存储在 `~/.dsh/settings.yaml`（官方 schema 仅对 `apiKeyEnv` 走凭据服务，未知字段不参与脱敏）。因此**建议把主 Key 留在模型页**（走凭据库），只把额外的备用 Key 填在这里；请确保该文件访问权限受控。
+Warning: `keyPool.keys` is stored in plaintext in `~/.dsh/settings.yaml` (the official schema only sends `apiKeyEnv` through the credential service; unknown fields aren't redacted). Keep the main key on the Models page (credential store) and put only extra backup keys here. Make sure the file's access permissions are controlled.
 
-### Key 健康度（坏 Key 定位）
+### Key health (finding a bad key)
 
-某个 Key 失效（凭据无效 / 额度耗尽 / 限流）时无需猜：
+When a key fails (invalid credential / quota exhausted / rate limited), you don't have to guess:
 
-- **服务端日志**：立即打 WARN，含脱敏 Key 与序号--`key #2 (Bearer…ab1f) on "my-provider" failed with INVALID_CREDENTIAL - check/replace this key`；额度类失败额外说明何时自动回池
-- **UI 健康面板**：「模型扩展」→ Key 轮询卡片下方显示每个 Key 的 调用数 / 失败数 / 最后错误码；疑似失效的 Key 红框高亮 + Warning: 标记，等待回池的 Key 显示 `冷却至 <时间>`
-- **错误码含义**：`INVALID_CREDENTIAL` = Key 已失效；`QUOTA` = 额度耗尽（自动冷却并定时回池）；`RATE_LIMIT` = 限流（通常无需处理）
-- **失败来源都记账**：抛出的异常与 pi-ai 的流内 `error` 事件（额度类失败的常见下发方式）都会被记录
+- Server log: immediately logs a WARN with the redacted key and its index - `key #2 (Bearer...ab1f) on "my-provider" failed with INVALID_CREDENTIAL - check/replace this key`. Quota failures also say when the key will return automatically.
+- UI health panel: under Model Extensions -> Key pool card, each key shows its call count / failure count / last error code. Suspected keys get a red outline and a Warning mark; keys waiting to return show `Cooling down until <time>`.
+- Error code meanings: `INVALID_CREDENTIAL` = the key is invalid; `QUOTA` = quota exhausted (auto-cooling and timed return); `RATE_LIMIT` = rate limited (usually nothing to do).
+- All failure sources are counted: thrown exceptions and pi-ai's in-stream `error` events (the usual way quota failures arrive) are both recorded.
 
-下一次请求会自动轮到下一个 Key，因此单个坏 Key 通常只表现为延迟略增；健康面板告诉你该换哪个。主 Key 的失败也会记账，但它的值永不外泄-面板里只显示「模型页主 Key」标签。修复或删除追加 Key 并保存后统计自动清零。
+The next request automatically moves to the next key, so one bad key usually just adds a little latency; the health panel tells you which one to replace. Main-key failures are also recorded, but its value never leaks - the panel only shows the "Models-page main key" label. After fixing or deleting an added key and saving, the stats reset automatically.
 
-## 卸载
+## Uninstall
 
-### 标准安装
-
-```bash
-dsh plugin --profile web remove dsh-llm-pi-ai-headers
-```
-
-官方 `llm-pi-ai` 适配器始终未被修改，卸载后恢复官方原样（`headers` 里的 `User-Agent` 会恢复为被过滤、不再注入的状态）。
-
-### 旧版
+### Standard install
 
 ```bash
-node uninstall.mjs              # 恢复前端备份 + 还原 cordis.patch.yml
-node uninstall.mjs --purge      # 同时删除插件文件
+dsh plugin --profile web remove @Kinsman4249/dsh-llm-pi-ai-headers
 ```
 
-## 标准安装为什么升级不需要重跑
+The official `llm-pi-ai` adapter is never modified, so uninstalling restores the official behavior (`User-Agent` in `headers` goes back to being filtered and not injected).
 
-旧版把 UI 直接写进官方 `dsh-client-ui-settings-models` 的 bundle，dsh 升级后该 bundle 被新版覆盖，补丁失效。
+### Old install
 
-新版把 UI 做成独立 client module：
+```bash
+node uninstall.mjs              # restore frontend backup + restore cordis.patch.yml
+node uninstall.mjs --purge      # also delete plugin files
+```
 
-- `dsh.client` 声明让 dsh 在浏览器侧加载 `lib/client.js`
-- `lib/client.js` 注册到官方 `settings.section` 槽位，显示为设置侧边栏「模型扩展」分节（order 11，位于「模型」与「插件」之间）
-- 服务端通过 `/api/dsh-llm-pi-ai-headers`（loopback-only）读写同一个 `llm-pi-ai` 设置命名空间
-- 服务端只 wrap 官方 `PiAiAdapter` 的 `streamSimple`，注入 `transformHeaders` 钩子；官方适配器本体不被替换
+## Why standard install upgrades don't need a rerun
 
-因此 dsh 升级不会覆盖本插件的前端代码与服务端注入点；升级后通常无需任何重装操作。
+The old version wrote the UI directly into the official `dsh-client-ui-settings-models` bundle; a dsh upgrade overwrote that bundle and the patch stopped working.
 
-## 目录结构
+The new version makes the UI an independent client module:
+
+- `dsh.client` tells dsh to load `lib/client.js` on the browser side.
+- `lib/client.js` registers into the official `settings.section` slot and shows as the Settings sidebar "Model Extensions" section (order 11, between "Models" and "Plugins").
+- The server reads and writes the same `llm-pi-ai` settings namespace through `/api/dsh-llm-pi-ai-headers` (loopback only).
+- The server only wraps the official `PiAiAdapter`'s `streamSimple` and injects the `transformHeaders` hook; the official adapter itself isn't replaced.
+
+So a dsh upgrade doesn't overwrite this plugin's frontend code or server injection point, and upgrades usually need no reinstall.
+
+## Directory structure
 
 ```
 dsh-llm-pi-ai-headers/
-├── package.json            # 标准 dsh 插件包声明
-├── cordis.patch.yml        # 仅插入本插件，不修改官方适配器
-├── lib/
-│   ├── index.js            # 包入口（复用 plugin/llm-pi-ai.mjs）
-│   └── client.js           # 前端「模型扩展」分节（设置侧边栏）
-├── plugin/
-│   └── llm-pi-ai.mjs       # 服务端注入器 + 设置桥（单文件，旧版也复制它）
-├── install.mjs             # 旧版安装脚本（保留兼容，新用户勿用）
-├── uninstall.mjs           # 旧版卸载脚本
-└── patches/                # 旧版前端补丁片段
++-- package.json            # standard dsh plugin package declaration
++-- cordis.patch.yml        # inserts this plugin only; official adapter unchanged
++-- lib/
+|   +-- index.js            # package entry (reuses plugin/llm-pi-ai.mjs)
+|   +-- client.js           # frontend "Model Extensions" section (Settings sidebar)
++-- plugin/
+|   +-- llm-pi-ai.mjs       # server injector + settings bridge (one file; old install copies it too)
++-- install.mjs             # old install script (kept for compatibility; new users don't use it)
++-- uninstall.mjs           # old uninstall script
++-- patches/                # old frontend patch snippets
 ```
 
 ## License
@@ -251,50 +252,22 @@ MIT
 
 ## Cloudflare Access tunnel provider (Kinsman4249 fork)
 
-This fork targets DeepSeek Harness 0.4.0-rc.1. Configure an `omlx-tunnel`
-provider in the profile's `llm-pi-ai.providers` dictionary at
-`https://inference.ethanantonio.com/v1`; the bundle adds the
-`llm-pi-ai/request-headers` listener. Keeping it in the dictionary lets both
-the official Models page and Model Extensions list it beside `local_mac`.
-On each `omlx-tunnel` request the
-listener reads the newest `~/.cloudflared/inference.ethanantonio.com-*-token`
-file and sends `Cookie: CF_Authorization=<jwt>`. The token is never stored in
-configuration, and a renewed token is picked up on the next request.
+This repo is the Kinsman4249 fork of `xsluck/dsh-llm-pi-ai-headers`. It targets DeepSeek Harness 0.4.0-rc.1. Configure an `omlx-tunnel` provider in the profile's `llm-pi-ai.providers` dictionary at `https://inference.ethanantonio.com/v1`; the bundle adds the `llm-pi-ai/request-headers` listener. Keeping it in the dictionary lets both the official Models page and Model Extensions list it beside `local_mac`. On each `omlx-tunnel` request the listener reads the newest `~/.cloudflared/inference.ethanantonio.com-*-token` file and sends `Cookie: CF_Authorization=<jwt>`. The token is never stored in configuration, and a renewed token is picked up on the next request.
 
-If the token is missing or expired the request fails with a safe message
-asking for `cloudflared access login https://inference.ethanantonio.com`.
-The route's API key still resolves from the `OMLX_API_KEY` credential ref.
-`cloudflareAccess.provider`, `tokenGlob`, `cookieName`, and `loginUrl` can be
-overridden in the plugin row config.
+If the token is missing or expired, the request fails with a safe message asking for `cloudflared access login https://inference.ethanantonio.com`. The route's API key still resolves from the `OMLX_API_KEY` credential ref. `cloudflareAccess.provider`, `tokenGlob`, `cookieName`, and `loginUrl` can be overridden in the plugin row config.
 
-The listener also sets `Accept-Encoding: identity` on tunnel requests. DSH's
-Node fetch transport asks for gzip/deflate by default, and the tunnel + oMLX
-SSE path terminated with a tool-rich request when compression was negotiated;
-identity encoding makes the same request complete. `acceptEncoding` can be
-overridden in the plugin row config.
+The listener also sets `Accept-Encoding: identity` on tunnel requests. DSH's Node fetch transport asks for gzip/deflate by default, and the tunnel + oMLX SSE path terminated with a tool-rich request when compression was negotiated; identity encoding makes the same request complete. `acceptEncoding` can be overridden in the plugin row config.
 
 ## Cloudflare tunnel check
 
-Model Extensions now shows a "Cloudflare tunnel check" card listing the active
-settings: enabled flag, provider route, tunnel origin (the provider's
-`baseURL`), token file, cookie header, Accept-Encoding, login URL, and origin
-probe. The **Check Cloudflare tunnel** button calls a loopback-only bridge
-route and reports:
+Model Extensions now shows a "Cloudflare tunnel check" card listing the active settings: enabled flag, provider route, tunnel origin (the provider's `baseURL`), token file, cookie header, Accept-Encoding, login URL, and origin probe. The **Check Cloudflare tunnel** button calls a loopback-only bridge route and reports:
 
-- whether cloudflared is installed (`/Applications/Cloudflared.app`, local bin,
-  Homebrew paths, or PATH), plus its version when available;
+- whether cloudflared is installed (`/Applications/Cloudflared.app`, local bin, Homebrew paths, or PATH), plus its version when available;
 - whether launch agent `com.cloudflare.cloudflared` is running;
 - the tunnel HA connection count from `127.0.0.1:20241-20245`;
 - whether the newest Access token file is valid or expired;
 - whether the local origin probe answers HTTP 200 or 401.
 
-When a check fails, the card gives next steps: install the official
-cloudflared client from https://github.com/cloudflare/cloudflared/releases (or
-brew install cloudflared), load/restart the launch agent, run
-`cloudflared access login`, or check oMLX on port 8000. Optional config keys
-`originUrl` and `cloudflaredPath` override the probe URL and binary location.
+When a check fails, the card gives next steps: install the official cloudflared client from https://github.com/cloudflare/cloudflared/releases (or brew install cloudflared), load/restart the launch agent, run `cloudflared access login`, or check oMLX on port 8000. Optional config keys `originUrl` and `cloudflaredPath` override the probe URL and binary location.
 
-For the tunnel provider, the Custom request headers section also displays a
-note that the built-in `Cookie: CF_Authorization` and `Accept-Encoding:
-identity` headers are injected automatically per request and are not listed
-there; that list only holds extra provider headers.
+For the tunnel provider, the Custom request headers section also displays a note that the built-in `Cookie: CF_Authorization` and `Accept-Encoding: identity` headers are injected automatically per request and are not listed there; that list only holds extra provider headers.

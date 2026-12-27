@@ -1,13 +1,14 @@
 {
-  "name": "dsh-llm-pi-ai-headers",
+  "name": "@Kinsman4249/dsh-llm-pi-ai-headers",
   "version": "0.7.0",
-  "description": "DeepSeek Harness LLM header injector with key-pool round-robin, plus a Cloudflare Access tunnel provider that sends the stored CF_Authorization cookie per request. | DeepSeek Harness LLM 请求头注入器 + Key 轮询，并增加按请求注入 Cloudflare Access cookie 的隧道提供商。",
+  "description": "DeepSeek Harness LLM header injector with key-pool round-robin, plus a Cloudflare Access tunnel provider that sends the stored CF_Authorization cookie per request.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./icon": "./icon.svg"
   },
   "files": [
     "lib",
@@ -17,6 +18,7 @@
     "install.mjs",
     "uninstall.mjs",
     "README.md",
+    "icon.svg",
     "LICENSE",
     "AGENTS.md"
   ],
@@ -46,6 +48,11 @@
     "type": "git",
     "url": "https://github.com/Kinsman4249/dsh-llm-pi-ai-headers.git"
   },
+  "homepage": "https://github.com/Kinsman4249/dsh-llm-pi-ai-headers#readme",
+  "bugs": {
+    "url": "https://github.com/Kinsman4249/dsh-llm-pi-ai-headers/issues"
+  },
+  "icon": "./icon.svg",
   "engines": {
     "dsh": "^0.4.0-rc.1",
     "node": ">=18"
