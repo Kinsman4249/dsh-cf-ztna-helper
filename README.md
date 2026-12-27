@@ -234,6 +234,7 @@ So a dsh upgrade doesn't overwrite this plugin's frontend code or server injecti
 
 ```
 dsh-llm-pi-ai-headers/
++-- icon.svg                # plugin icon
 +-- package.json            # standard dsh plugin package declaration
 +-- cordis.patch.yml        # inserts this plugin only; official adapter unchanged
 +-- lib/

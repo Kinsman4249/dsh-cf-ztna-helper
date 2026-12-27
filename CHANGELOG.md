@@ -4,6 +4,17 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-27
+
+### Added
+
+- Added icon.svg and wired icon metadata and exports.
+
+### Changed
+
+- Renamed the package to `@Kinsman4249/dsh-llm-pi-ai-headers`; updated the bundle row, client module id, installer message, package metadata, and README install commands.
+- Rewrote README.md in English-only direct voice.
+
 ## [0.7.0] - 2026-12-27
 
 ### Added
