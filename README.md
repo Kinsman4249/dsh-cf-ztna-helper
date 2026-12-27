@@ -251,9 +251,12 @@ MIT
 
 ## Cloudflare Access tunnel provider (Kinsman4249 fork)
 
-This fork targets DeepSeek Harness 0.4.0-rc.1. Its bundle adds an
-`omlx-tunnel` provider route at `https://inference.ethanantonio.com/v1` and a
-`llm-pi-ai/request-headers` listener. On each `omlx-tunnel` request the
+This fork targets DeepSeek Harness 0.4.0-rc.1. Configure an `omlx-tunnel`
+provider in the profile's `llm-pi-ai.providers` dictionary at
+`https://inference.ethanantonio.com/v1`; the bundle adds the
+`llm-pi-ai/request-headers` listener. Keeping it in the dictionary lets both
+the official Models page and Model Extensions list it beside `local_mac`.
+On each `omlx-tunnel` request the
 listener reads the newest `~/.cloudflared/inference.ethanantonio.com-*-token`
 file and sends `Cookie: CF_Authorization=<jwt>`. The token is never stored in
 configuration, and a renewed token is picked up on the next request.
