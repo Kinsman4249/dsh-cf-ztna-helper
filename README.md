@@ -2,7 +2,7 @@
 
 让 dsh 支持**按提供商配置自定义请求头**、**Key 轮询（Round-Robin 多 Key 轮换）**，同时**保留官方 `llm-pi-ai` 适配器**。
 
-旧版插件会禁用并替换官方适配器，因此必须自己解析 SSE 流，承担了参数截断 400、`reasoning_content` 回传等契约风险。本版本改为 B 方案：官方适配器完全保留（流解析、reasoning 回传、工具调用、上下文窗口判定等全部由官方 pi-ai 处理），本插件只做两件事——把官方适配器因 attribution 保留名过滤而丢掉的 `user-agent` 在请求最后一层补回去；按配置轮询多个 API Key 注入指定请求头。
+旧版插件会禁用并替换官方适配器，因此必须自己解析 SSE 流，承担了参数截断 400、`reasoning_content` 回传等契约风险。本版本改为 B 方案：官方适配器完全保留（流解析、reasoning 回传、工具调用、上下文窗口判定等全部由官方 pi-ai 处理），本插件只做两件事--把官方适配器因 attribution 保留名过滤而丢掉的 `user-agent` 在请求最后一层补回去；按配置轮询多个 API Key 注入指定请求头。
 
 典型用途：
 - OpenCode Zen 免费层会拒绝非 opencode 的 `User-Agent`（HTTP 429/403）。装上本插件后，给 `opencode` 提供商加一条 `User-Agent: opencode/1.18.18` 即可稳定使用。
@@ -12,7 +12,7 @@
 
 - **按提供商配置请求头**：编辑器出现在设置侧边栏「模型扩展」分节（位于「模型」与「插件」之间）
 - **Key 轮询（Round-Robin）**：为同一提供商配置多个 API Key，每次请求按顺序轮询选取下一个注入指定请求头（默认 `Authorization`），适用于多 Key 限流轮换场景
-- **按提供商配置重试策略**：同一分节可编辑官方 `retryPolicy`——模式（限次数/无限重试）、最大重试次数、可重试错误码（中文标签多选 + 自定义错误码）、退避参数（初始延迟/最大延迟/抖动比例），并支持一键恢复默认
+- **按提供商配置重试策略**：同一分节可编辑官方 `retryPolicy`-模式（限次数/无限重试）、最大重试次数、可重试错误码（中文标签多选 + 自定义错误码）、退避参数（初始延迟/最大延迟/抖动比例），并支持一键恢复默认
 - **配置入口保持官方原样**：写的是官方 `llm-pi-ai.providers.<route>.headers` / `.retryPolicy` 字段，`settings.yaml` 手写与 UI 编辑完全等价；Models 页面、设置页面均为官方原样
 - **User-Agent 自动补回**：官方适配器把 `user-agent` 当作 attribution 保留头过滤掉（`requestHeaders()`），本插件在底层 pi-ai 的 `transformHeaders` 钩子（所有头合并完成之后）把它补进最终请求头；其余自定义头官方原样发送
 - **官方适配器全部能力保留**：reasoning 回传、SSE 解析、工具调用、上下文窗口判定等，与未装插件时完全一致
@@ -154,7 +154,7 @@ node install.mjs
 
 ### Key 轮询（主 Key 自动入池）
 
-只要提供商在「模型」页配好主 Key（`apiKeyEnv`），该提供商就**已经**处于轮询状态——1 号位是那把主 Key。在扩展页追加的 Key 依次排队：
+只要提供商在「模型」页配好主 Key（`apiKeyEnv`），该提供商就**已经**处于轮询状态-1 号位是那把主 Key。在扩展页追加的 Key 依次排队：
 
 ```yaml
 # settings.yaml 等价写法（也可通过 UI 配置）
@@ -186,18 +186,18 @@ llm-pi-ai:
 5. 全部 Key 都在冷却时，仍会选出最早解冻的那把发出请求（宁可试一次，也不让请求无声失败）
 6. 该 Key 之后请求成功 → 冷却与疑似标记立即清除（误判自愈）
 
-> ⚠️ 注意：`keyPool.keys` 以**明文**存储在 `~/.dsh/settings.yaml`（官方 schema 仅对 `apiKeyEnv` 走凭据服务，未知字段不参与脱敏）。因此**建议把主 Key 留在模型页**（走凭据库），只把额外的备用 Key 填在这里；请确保该文件访问权限受控。
+> Warning: 注意：`keyPool.keys` 以**明文**存储在 `~/.dsh/settings.yaml`（官方 schema 仅对 `apiKeyEnv` 走凭据服务，未知字段不参与脱敏）。因此**建议把主 Key 留在模型页**（走凭据库），只把额外的备用 Key 填在这里；请确保该文件访问权限受控。
 
 ### Key 健康度（坏 Key 定位）
 
 某个 Key 失效（凭据无效 / 额度耗尽 / 限流）时无需猜：
 
-- **服务端日志**：立即打 WARN，含脱敏 Key 与序号——`key #2 (Bearer…ab1f) on "my-provider" failed with INVALID_CREDENTIAL — check/replace this key`；额度类失败额外说明何时自动回池
-- **UI 健康面板**：「模型扩展」→ Key 轮询卡片下方显示每个 Key 的 调用数 / 失败数 / 最后错误码；疑似失效的 Key 红框高亮 + ⚠️ 标记，等待回池的 Key 显示 `冷却至 <时间>`
+- **服务端日志**：立即打 WARN，含脱敏 Key 与序号--`key #2 (Bearer…ab1f) on "my-provider" failed with INVALID_CREDENTIAL - check/replace this key`；额度类失败额外说明何时自动回池
+- **UI 健康面板**：「模型扩展」→ Key 轮询卡片下方显示每个 Key 的 调用数 / 失败数 / 最后错误码；疑似失效的 Key 红框高亮 + Warning: 标记，等待回池的 Key 显示 `冷却至 <时间>`
 - **错误码含义**：`INVALID_CREDENTIAL` = Key 已失效；`QUOTA` = 额度耗尽（自动冷却并定时回池）；`RATE_LIMIT` = 限流（通常无需处理）
 - **失败来源都记账**：抛出的异常与 pi-ai 的流内 `error` 事件（额度类失败的常见下发方式）都会被记录
 
-下一次请求会自动轮到下一个 Key，因此单个坏 Key 通常只表现为延迟略增；健康面板告诉你该换哪个。主 Key 的失败也会记账，但它的值永不外泄——面板里只显示「模型页主 Key」标签。修复或删除追加 Key 并保存后统计自动清零。
+下一次请求会自动轮到下一个 Key，因此单个坏 Key 通常只表现为延迟略增；健康面板告诉你该换哪个。主 Key 的失败也会记账，但它的值永不外泄-面板里只显示「模型页主 Key」标签。修复或删除追加 Key 并保存后统计自动清零。
 
 ## 卸载
 
