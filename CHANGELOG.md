@@ -4,6 +4,12 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-27
+
+### Changed
+
+- Added upstream attribution link to README.md naming xsluck/dsh-llm-pi-ai-headers.
+
 ## [0.9.1] - 2026-12-27
 
 ### Added
