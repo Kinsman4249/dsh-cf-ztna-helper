@@ -23,11 +23,129 @@
 // 两边 API（get/describe/mutate）对纯字符串的接受方式完全一致。
 import { SettingsConflictError } from '@deepseek-ai/dsh-settings'
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
 export const name = 'llm-pi-ai-headers'
 export const inject = ['llm', 'settings']
 
 const NS = 'llm-pi-ai'
+
+// Kinsman4249 fork: Cloudflare Access cookie injection for a tunnel-backed
+// provider. The token file is read on every request, so a renewed token is
+// picked up without editing configuration or restarting DSH.
+const ACCESS_DEFAULTS = Object.freeze({
+  enabled: true,
+  provider: 'omlx-tunnel',
+  tokenGlob: '~/.cloudflared/inference.ethanantonio.com-*-token',
+  cookieName: 'CF_Authorization',
+  loginUrl: 'https://inference.ethanantonio.com',
+  acceptEncoding: 'identity',
+})
+
+function cloudflareAccessOf(config) {
+  const raw = config?.cloudflareAccess
+  if (raw === false || raw?.enabled === false) return { enabled: false }
+  const settings = raw !== null && typeof raw === 'object' ? raw : {}
+  return {
+    enabled: true,
+    provider: typeof settings.provider === 'string' && settings.provider.trim().length > 0
+      ? settings.provider.trim()
+      : ACCESS_DEFAULTS.provider,
+    tokenGlob: typeof settings.tokenGlob === 'string' && settings.tokenGlob.trim().length > 0
+      ? settings.tokenGlob.trim()
+      : ACCESS_DEFAULTS.tokenGlob,
+    cookieName: typeof settings.cookieName === 'string' && settings.cookieName.trim().length > 0
+      ? settings.cookieName.trim()
+      : ACCESS_DEFAULTS.cookieName,
+    loginUrl: typeof settings.loginUrl === 'string' && settings.loginUrl.trim().length > 0
+      ? settings.loginUrl.trim()
+      : ACCESS_DEFAULTS.loginUrl,
+    acceptEncoding: typeof settings.acceptEncoding === 'string' && settings.acceptEncoding.trim().length > 0
+      ? settings.acceptEncoding.trim()
+      : ACCESS_DEFAULTS.acceptEncoding,
+  }
+}
+
+function expandHome(value) {
+  if (value === '~') return os.homedir()
+  if (value.startsWith('~/')) return path.join(os.homedir(), value.slice(2))
+  return value
+}
+
+function globRegex(base) {
+  let pattern = ''
+  for (const ch of base) {
+    if (ch === '*') pattern += '.*'
+    else if (ch === '?') pattern += '.'
+    else if ('\\^$+?.()|{}[]'.includes(ch)) pattern += '\\' + ch
+    else pattern += ch
+  }
+  return new RegExp('^' + pattern + '$')
+}
+
+function newestAccessTokenFile(glob) {
+  const expanded = expandHome(glob)
+  const dir = path.dirname(expanded)
+  const regex = globRegex(path.basename(expanded))
+  let names
+  try {
+    names = fs.readdirSync(dir)
+  } catch {
+    return undefined
+  }
+  let newest
+  for (const name of names) {
+    if (!regex.test(name)) continue
+    const candidate = path.join(dir, name)
+    try {
+      const stat = fs.statSync(candidate)
+      if (!stat.isFile()) continue
+      if (newest === undefined || stat.mtimeMs > newest.mtimeMs) newest = { path: candidate, mtimeMs: stat.mtimeMs }
+    } catch {
+      // Ignore a token file that disappears while being scanned.
+    }
+  }
+  return newest?.path
+}
+
+function decodeJwtPayload(token) {
+  const parts = token.split('.')
+  if (parts.length !== 3) throw new Error('not a JWT')
+  return JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))
+}
+
+export function cloudflareAccessCookie(config) {
+  const access = cloudflareAccessOf(config)
+  if (!access.enabled) return undefined
+  const file = newestAccessTokenFile(access.tokenGlob)
+  if (file === undefined) {
+    throw new Error(`Cloudflare Access token file not found for pattern "${access.tokenGlob}"; run cloudflared access login ${access.loginUrl}`)
+  }
+  const raw = fs.readFileSync(file, 'utf8').trim()
+  let token = raw
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed !== null && typeof parsed === 'object' && typeof parsed.token === 'string') token = parsed.token.trim()
+  } catch {
+    // A raw JWT file is also accepted.
+  }
+  let payload
+  try {
+    payload = decodeJwtPayload(token)
+  } catch {
+    throw new Error(`Cloudflare Access token file "${path.basename(file)}" is not a valid JWT; run cloudflared access login ${access.loginUrl}`)
+  }
+  const exp = typeof payload.exp === 'number' ? payload.exp : undefined
+  if (exp === undefined) {
+    throw new Error(`Cloudflare Access token has no expiry; run cloudflared access login ${access.loginUrl}`)
+  }
+  if (exp <= Math.floor(Date.now() / 1000) + 30) {
+    throw new Error(`Cloudflare Access token expired; run cloudflared access login ${access.loginUrl}`)
+  }
+  return `${access.cookieName}=${token}`
+}
 
 // ── Key Pool 轮询器 ──────────────────────────────────────────────────────────
 // 每个 provider 维护一个轮询计数器与逐 Key 健康统计（调用数/失败数/最后错误），
@@ -578,7 +696,7 @@ function isPiAiAdapter(adapter) {
   )
 }
 
-export function apply(ctx) {
+export function apply(ctx, config = {}) {
   const scan = () => {
     for (const registration of ctx.llm.adapters.values()) {
       if (isPiAiAdapter(registration?.adapter)) {
@@ -590,6 +708,20 @@ export function apply(ctx) {
   // （llm/adapters-updated 事件覆盖）；两者都处理。
   scan()
   ctx.on('llm/adapters-updated', scan)
+
+  const access = cloudflareAccessOf(config)
+  if (access.enabled) {
+    ctx.on('llm-pi-ai/request-headers', (request, headers, next) => {
+      if (request.provider === access.provider) {
+        headers.set('cookie', cloudflareAccessCookie(config))
+        // DSH's undici fetch asks for gzip/deflate by default; the tunnel +
+        // oMLX streaming path terminates when that compressed response is
+        // combined with node's default User-Agent. Identity keeps SSE plain.
+        headers.set('accept-encoding', access.acceptEncoding)
+      }
+      return next()
+    })
+  }
 
   // settings 有任何写入（headers/keyPool 编辑、模型页保存）就丢掉分节缓存，
   // 下一次请求/bridge describe 重新投影。
@@ -606,5 +738,6 @@ export function apply(ctx) {
     }, 'llm-pi-ai-headers: settings bridge')
   })
 
-  ctx.logger.info('llm-pi-ai-headers: UA/header injector active (official llm-pi-ai adapter kept)')
+  ctx.logger.info('llm-pi-ai-headers: UA/header injector active (official llm-pi-ai adapter kept)' +
+    (access.enabled ? `; Cloudflare Access cookie for "${access.provider}"` : ''))
 }

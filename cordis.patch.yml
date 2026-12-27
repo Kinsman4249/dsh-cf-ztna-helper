@@ -1,13 +1,70 @@
-# dsh-llm-pi-ai-headers — 保留官方适配器的 User-Agent 注入器
+# dsh-llm-pi-ai-headers fork — official adapter kept; adds omlx-tunnel route.
 #
-# 与旧版（替换适配器）不同：不再禁用官方 `llm-pi-ai` 适配器。官方适配器
-# 负责全部流解析与提供方契约（reasoning_content 回传、工具调用、上下文
-# 窗口判定等），本插件只把官方因 attribution 保留名过滤而丢掉的
-# `user-agent` 在请求最后一层补回去。
-#
-# 配置入口不变：仍在官方 `llm-pi-ai.providers.<route>.headers`（把
-# User-Agent 写在这里即可，其余自定义头官方会原样发送）。Models 页面、
-# 设置页面均为官方原样。
+# The provider row points at the Cloudflare Access tunnel. The plugin injects
+# Cookie: CF_Authorization=<jwt> from the newest cloudflared token file on
+# every omlx-tunnel request; no token is stored in this file.
 - insert:
     - id: llm-pi-ai-headers
       name: dsh-llm-pi-ai-headers
+      config:
+        cloudflareAccess:
+          enabled: true
+          provider: omlx-tunnel
+          tokenGlob: "~/.cloudflared/inference.ethanantonio.com-*-token"
+          cookieName: CF_Authorization
+          loginUrl: https://inference.ethanantonio.com
+          acceptEncoding: identity
+    - id: llm-pi-ai-tunnel
+      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+      config:
+        provider: omlx-tunnel
+        displayName: local_mac_tunnel
+        apiKeyEnv: OMLX_API_KEY
+        api: openai-completions
+        baseURL: https://inference.ethanantonio.com/v1
+        retryPolicy:
+          mode: normal
+          maxRetries: 1
+        models:
+          - id: DeepSeek-V4.1-Flash-1214-oQ2h-177GB-Abliterated-MLX
+            name: DeepSeek-V4.1-Flash-1214-oQ2h-177GB-Abliterated-MLX
+            contextWindow: 1048576
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              'off': 'off'
+              minimal: minimal
+              low: low
+              medium: medium
+              high: high
+              xhigh: xhigh
+              max: max
+          - id: Qwen4-35B-A3B-Unbound-MLX-8bit
+            name: Qwen4-35B-A3B-Unbound-MLX-8bit
+            contextWindow: 1048576
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              'off': 'off'
+              minimal: minimal
+              low: low
+              medium: medium
+              high: high
+              xhigh: xhigh
+              max: max
+          - id: Qwen4-35B-A3B-oQ8e-mtp
+            name: Qwen4-35B-A3B-oQ8e-mtp
+            contextWindow: 524288
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              'off': 'off'
+              minimal: minimal
+              low: low
+              medium: medium
+              high: high
+              xhigh: xhigh
+              max: max

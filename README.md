@@ -248,3 +248,24 @@ dsh-llm-pi-ai-headers/
 ## License
 
 MIT
+
+## Cloudflare Access tunnel provider (Kinsman4249 fork)
+
+This fork targets DeepSeek Harness 0.4.0-rc.1. Its bundle adds an
+`omlx-tunnel` provider route at `https://inference.ethanantonio.com/v1` and a
+`llm-pi-ai/request-headers` listener. On each `omlx-tunnel` request the
+listener reads the newest `~/.cloudflared/inference.ethanantonio.com-*-token`
+file and sends `Cookie: CF_Authorization=<jwt>`. The token is never stored in
+configuration, and a renewed token is picked up on the next request.
+
+If the token is missing or expired the request fails with a safe message
+asking for `cloudflared access login https://inference.ethanantonio.com`.
+The route's API key still resolves from the `OMLX_API_KEY` credential ref.
+`cloudflareAccess.provider`, `tokenGlob`, `cookieName`, and `loginUrl` can be
+overridden in the plugin row config.
+
+The listener also sets `Accept-Encoding: identity` on tunnel requests. DSH's
+Node fetch transport asks for gzip/deflate by default, and the tunnel + oMLX
+SSE path terminated with a tool-rich request when compression was negotiated;
+identity encoding makes the same request complete. `acceptEncoding` can be
+overridden in the plugin row config.
