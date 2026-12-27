@@ -11,5 +11,8 @@
   every omlx-tunnel request. No token value belongs in package files.
 - It also forces Accept-Encoding: identity on tunnel requests; do not remove
   that unless verified with DSH's undici fetch and a tool-rich request.
+- The Cloudflare tunnel check button uses the loopback-only
+  /api/dsh-llm-pi-ai-headers/cloudflare-check route. Do not make it expose
+  token values or accept non-loopback requests.
 - No API key belongs in package files; OMLX_API_KEY is resolved through the
   DSH credential reference in the provider row.

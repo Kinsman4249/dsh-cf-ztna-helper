@@ -23,6 +23,7 @@
 // 两边 API（get/describe/mutate）对纯字符串的接受方式完全一致。
 import { SettingsConflictError } from '@deepseek-ai/dsh-settings'
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -42,6 +43,7 @@ const ACCESS_DEFAULTS = Object.freeze({
   cookieName: 'CF_Authorization',
   loginUrl: 'https://inference.ethanantonio.com',
   acceptEncoding: 'identity',
+  originUrl: 'http://127.0.0.1:8000/v1/models',
 })
 
 function cloudflareAccessOf(config) {
@@ -65,6 +67,12 @@ function cloudflareAccessOf(config) {
     acceptEncoding: typeof settings.acceptEncoding === 'string' && settings.acceptEncoding.trim().length > 0
       ? settings.acceptEncoding.trim()
       : ACCESS_DEFAULTS.acceptEncoding,
+    originUrl: typeof settings.originUrl === 'string' && settings.originUrl.trim().length > 0
+      ? settings.originUrl.trim()
+      : ACCESS_DEFAULTS.originUrl,
+    cloudflaredPath: typeof settings.cloudflaredPath === 'string' && settings.cloudflaredPath.trim().length > 0
+      ? settings.cloudflaredPath.trim()
+      : undefined,
   }
 }
 
@@ -116,13 +124,7 @@ function decodeJwtPayload(token) {
   return JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))
 }
 
-export function cloudflareAccessCookie(config) {
-  const access = cloudflareAccessOf(config)
-  if (!access.enabled) return undefined
-  const file = newestAccessTokenFile(access.tokenGlob)
-  if (file === undefined) {
-    throw new Error(`Cloudflare Access token file not found for pattern "${access.tokenGlob}"; run cloudflared access login ${access.loginUrl}`)
-  }
+function readAccessTokenFromFile(file) {
   const raw = fs.readFileSync(file, 'utf8').trim()
   let token = raw
   try {
@@ -131,6 +133,17 @@ export function cloudflareAccessCookie(config) {
   } catch {
     // A raw JWT file is also accepted.
   }
+  return token
+}
+
+export function cloudflareAccessCookie(config) {
+  const access = cloudflareAccessOf(config)
+  if (!access.enabled) return undefined
+  const file = newestAccessTokenFile(access.tokenGlob)
+  if (file === undefined) {
+    throw new Error(`Cloudflare Access token file not found for pattern "${access.tokenGlob}"; run cloudflared access login ${access.loginUrl}`)
+  }
+  const token = readAccessTokenFromFile(file)
   let payload
   try {
     payload = decodeJwtPayload(token)
@@ -145,6 +158,159 @@ export function cloudflareAccessCookie(config) {
     throw new Error(`Cloudflare Access token expired; run cloudflared access login ${access.loginUrl}`)
   }
   return `${access.cookieName}=${token}`
+}
+
+function accessTokenStatus(access) {
+  const file = newestAccessTokenFile(access.tokenGlob)
+  if (file === undefined) {
+    return { status: 'missing', detail: `No token file matches ${access.tokenGlob}` }
+  }
+  let token
+  try {
+    token = readAccessTokenFromFile(file)
+  } catch (error) {
+    return { status: 'invalid', detail: `Could not read ${path.basename(file)}: ${error.message}` }
+  }
+  let payload
+  try {
+    payload = decodeJwtPayload(token)
+  } catch {
+    return { status: 'invalid', detail: `${path.basename(file)} is not a valid JWT` }
+  }
+  const exp = typeof payload.exp === 'number' ? payload.exp : undefined
+  if (exp === undefined) return { status: 'invalid', detail: `${path.basename(file)} has no expiry` }
+  const remaining = exp - Math.floor(Date.now() / 1000)
+  if (remaining <= 30) {
+    return { status: 'expired', detail: `${path.basename(file)} expired about ${Math.max(1, Math.round(Math.abs(remaining) / 3600))}h ago` }
+  }
+  return { status: 'ok', detail: `${path.basename(file)} valid for about ${Math.round(remaining / 3600)}h` }
+}
+
+function findCloudflared(access) {
+  const candidates = [
+    access.cloudflaredPath,
+    '/Applications/Cloudflared.app/Contents/MacOS/cloudflared',
+    expandHome('~/.local/bin/cloudflared'),
+    '/opt/homebrew/bin/cloudflared',
+    '/usr/local/bin/cloudflared',
+    '/usr/bin/cloudflared',
+  ].filter(Boolean)
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate
+  }
+  try {
+    const probe = spawnSync('sh', ['-c', 'command -v cloudflared'], { encoding: 'utf8', timeout: 2000 })
+    const found = (probe.stdout || '').trim()
+    if (found && fs.existsSync(found)) return found
+  } catch {
+    // PATH probe is optional; candidate paths above cover the verified install.
+  }
+  return undefined
+}
+
+function cloudflaredServiceStatus() {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : os.userInfo().uid
+  const label = 'com.cloudflare.cloudflared'
+  const launchctl = fs.existsSync('/bin/launchctl') ? '/bin/launchctl' : 'launchctl'
+  const result = spawnSync(launchctl, ['print', `gui/${uid}/${label}`], { encoding: 'utf8', timeout: 3000 })
+  if (result.error !== undefined) {
+    return { running: false, detail: `launchctl check failed: ${result.error.message}` }
+  }
+  if (result.status !== 0) {
+    const message = (result.stderr || result.stdout || 'launch agent not loaded').trim().split('\n')[0]
+    return { running: false, detail: message || `${label} launch agent is not loaded` }
+  }
+  const running = /state = running/.test(result.stdout || '')
+  return { running, detail: running ? `${label} launch agent is running` : `${label} launch agent exists but is not running` }
+}
+
+async function tunnelMetricsStatus() {
+  for (const port of [20241, 20242, 20243, 20244, 20245]) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/metrics`, { signal: AbortSignal.timeout(2000) })
+      if (!response.ok) continue
+      const text = await response.text()
+      const match = /^cloudflared_tunnel_ha_connections\s+(\d+)\s*$/m.exec(text)
+      if (match) return { haConnections: Number(match[1]), port }
+    } catch {
+      // Try the next metrics port.
+    }
+  }
+  return { haConnections: undefined, port: undefined }
+}
+
+async function originStatus(access) {
+  try {
+    const response = await fetch(access.originUrl, { signal: AbortSignal.timeout(5000) })
+    const ok = response.status === 200 || response.status === 401
+    return { ok, detail: `HTTP ${response.status} from ${access.originUrl}` }
+  } catch (error) {
+    return { ok: false, detail: `${access.originUrl} unreachable: ${error.message}` }
+  }
+}
+
+export async function cloudflareTunnelCheck(config) {
+  const access = cloudflareAccessOf(config)
+  if (!access.enabled) {
+    return {
+      summary: 'needs attention',
+      checks: [{ name: 'Access injection', status: 'attention', detail: 'cloudflareAccess.enabled is false' }],
+      guidance: ['Enable cloudflareAccess in the plugin row config.'],
+      settings: access,
+    }
+  }
+
+  const binary = findCloudflared(access)
+  const service = cloudflaredServiceStatus()
+  const metrics = await tunnelMetricsStatus()
+  const token = accessTokenStatus(access)
+  const origin = await originStatus(access)
+  const checks = []
+
+  if (binary) {
+    let version = ''
+    try {
+      const result = spawnSync(binary, ['--version'], { encoding: 'utf8', timeout: 3000 })
+      if (result.status === 0) version = (result.stdout || '').trim().split('\n')[0]
+    } catch {
+      // Version is optional detail.
+    }
+    checks.push({ name: 'cloudflared binary', status: 'ok', detail: `${binary}${version ? ` (${version})` : ''}` })
+  } else {
+    checks.push({ name: 'cloudflared binary', status: 'missing', detail: 'cloudflared not found in /Applications/Cloudflared.app, ~/.local/bin, Homebrew paths, or PATH' })
+  }
+  checks.push({ name: 'cloudflared launch agent', status: service.running ? 'ok' : 'attention', detail: service.detail })
+  checks.push({
+    name: 'tunnel connections',
+    status: metrics.haConnections === undefined ? 'unknown' : metrics.haConnections >= 1 ? 'ok' : 'attention',
+    detail: metrics.haConnections === undefined
+      ? 'metrics unavailable on 127.0.0.1:20241-20245'
+      : `${metrics.haConnections} HA connection(s) on metrics port ${metrics.port}`,
+  })
+  checks.push({ name: 'Access token', status: token.status === 'ok' ? 'ok' : 'attention', detail: token.detail })
+  checks.push({ name: 'local origin', status: origin.ok ? 'ok' : 'attention', detail: origin.detail })
+
+  const guidance = []
+  if (!binary) {
+    guidance.push('cloudflared is required. Install the official Cloudflare Tunnel client from https://github.com/cloudflare/cloudflared/releases or brew install cloudflared. The verified macOS setup uses /Applications/Cloudflared.app and launch agent com.cloudflare.cloudflared.')
+  }
+  if (!service.running && binary) {
+    guidance.push('Load or start the Cloudflare Tunnel launch agent com.cloudflare.cloudflared. If it is loaded, restart it with launchctl kickstart -k gui/<uid>/com.cloudflare.cloudflared.')
+  }
+  if (metrics.haConnections === undefined) {
+    guidance.push('Tunnel metrics are unavailable; make sure cloudflared is running and its metrics server is on 127.0.0.1:20241-20245.')
+  } else if (metrics.haConnections < 1) {
+    guidance.push('Tunnel has zero HA connections; restart com.cloudflare.cloudflared and check ProtonVPN split tunneling / LAN route.')
+  }
+  if (token.status !== 'ok') {
+    guidance.push(`Run cloudflared access login ${access.loginUrl} to create or refresh the Access token file.`)
+  }
+  if (!origin.ok) {
+    guidance.push('Local origin is unhealthy; check oMLX is listening on port 8000.')
+  }
+
+  const ready = binary !== undefined && service.running && metrics.haConnections >= 1 && token.status === 'ok' && origin.ok
+  return { summary: ready ? 'ready' : 'needs attention', checks, guidance, settings: access }
 }
 
 // ── Key Pool 轮询器 ──────────────────────────────────────────────────────────
@@ -591,7 +757,7 @@ function toView(descriptor) {
   }
 }
 
-function makeBridgeRoutes(settings) {
+function makeBridgeRoutes(settings, config) {
   const allowlisted = () =>
     settings.describe({ redactSecrets: true })
       .filter(descriptor => String(descriptor.ns) === String(NS))
@@ -610,6 +776,7 @@ function makeBridgeRoutes(settings) {
               .map(toView),
             writable: settings.writable !== false,
             keyHealth: keyHealthSnapshot(readSection(settings)),
+            cloudflareAccess: cloudflareAccessOf(config),
           },
         }
       } catch (error) {
@@ -679,6 +846,19 @@ function makeBridgeRoutes(settings) {
         writeJson(res, 200, await handlers.mutate(body))
       },
     },
+    {
+      kind: 'exact',
+      path: `${BRIDGE_PREFIX}/cloudflare-check`,
+      handler: async (req, res) => {
+        if (!guard(req, res)) return
+        try {
+          writeJson(res, 200, { ok: true, value: await cloudflareTunnelCheck(config) })
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          writeJson(res, 200, { ok: false, code: 'internal', message })
+        }
+      },
+    },
   ]
 }
 
@@ -731,7 +911,7 @@ export function apply(ctx, config = {}) {
   // headers 字段。additive，不打官方客户端 bundle 补丁。
   ctx.inject(['webServer', 'settings'], (sctx) => {
     sctx.effect(() => {
-      const disposers = makeBridgeRoutes(sctx.settings).map(route => sctx.webServer.register(route))
+      const disposers = makeBridgeRoutes(sctx.settings, config).map(route => sctx.webServer.register(route))
       return () => {
         for (const dispose of disposers) dispose()
       }

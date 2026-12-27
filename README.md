@@ -272,3 +272,24 @@ Node fetch transport asks for gzip/deflate by default, and the tunnel + oMLX
 SSE path terminated with a tool-rich request when compression was negotiated;
 identity encoding makes the same request complete. `acceptEncoding` can be
 overridden in the plugin row config.
+
+## Cloudflare tunnel check
+
+Model Extensions now shows a "Cloudflare tunnel check" card listing the active
+settings: enabled flag, provider route, tunnel origin (the provider's
+`baseURL`), token file, cookie header, Accept-Encoding, login URL, and origin
+probe. The **Check Cloudflare tunnel** button calls a loopback-only bridge
+route and reports:
+
+- whether cloudflared is installed (`/Applications/Cloudflared.app`, local bin,
+  Homebrew paths, or PATH), plus its version when available;
+- whether launch agent `com.cloudflare.cloudflared` is running;
+- the tunnel HA connection count from `127.0.0.1:20241-20245`;
+- whether the newest Access token file is valid or expired;
+- whether the local origin probe answers HTTP 200 or 401.
+
+When a check fails, the card gives next steps: install the official
+cloudflared client from https://github.com/cloudflare/cloudflared/releases (or
+brew install cloudflared), load/restart the launch agent, run
+`cloudflared access login`, or check oMLX on port 8000. Optional config keys
+`originUrl` and `cloudflaredPath` override the probe URL and binary location.
