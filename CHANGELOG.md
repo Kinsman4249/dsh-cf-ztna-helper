@@ -4,6 +4,12 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-27
+
+### Added
+
+- Added a `## DSH compatibility` table to README.md mapping tested DSH versions to release/branch and verification notes.
+
 ## [0.9.0] - 2026-12-27
 
 ### Added
