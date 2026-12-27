@@ -1,0 +1,24 @@
+# Changelog
+
+All notable changes to this fork are documented in this file.
+
+## [Unreleased]
+
+### Added
+
+- Forked `xsluck/dsh-llm-pi-ai-headers` 0.6.0 and adapted it to DSH 0.4.0-rc.1.
+- Added an `omlx-tunnel` provider route in the profile `llm-pi-ai.providers`
+  dictionary, with Cloudflare Access cookie injection from the newest
+  cloudflared token file and `Accept-Encoding: identity`.
+- Added a Cloudflare tunnel check card/button in Model Extensions showing
+  tunnel settings and guidance for cloudflared install, launch agent, token
+  login, tunnel restart, and origin health.
+- Added a UI note explaining built-in tunnel headers are injected automatically
+  and are not listed as custom headers.
+
+### Fixed
+
+- Fixed tunnel SSE termination for tool-rich/large requests by forcing
+  `Accept-Encoding: identity`.
+- Fixed Model Extensions visibility of the tunnel provider by moving it into
+  the profile dictionary.
