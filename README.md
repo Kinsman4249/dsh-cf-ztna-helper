@@ -19,6 +19,10 @@ Package name: `@Kinsman4249/dsh-llm-pi-ai-headers` (upstream package `dsh-llm-pi
 - Fork features: Cloudflare Access tunnel provider (`omlx-tunnel`), request-headers listener that injects `CF_Authorization` and sets `Accept-Encoding: identity`, tunnel check card/button, and the Model Extensions note for built-in headers.
 - Release history and tags are in [CHANGELOG.md](CHANGELOG.md); upstream pin stays 0.6.0 and fork package version is 0.7.0.
 
+## Pinning for cybersecurity
+
+This repo pins upstream fork [xsluck/dsh-llm-pi-ai-headers](https://github.com/xsluck/dsh-llm-pi-ai-headers) at upstream package version `0.6.0` for cybersecurity reasons. The automated tooling chain checks downloaded upstream code to prevent upstream attacks, and the local repo keeps the reviewed upstream version fixed. Local fork changes on top of the pinned upstream are listed under Changes in this fork.
+
 ## DSH compatibility
 
 Tested DeepSeek Harness versions and the release/branch to use for each:
