@@ -49,43 +49,44 @@ This is the preferred path for most users. The plugin is a standard dsh package:
 - The frontend registers through the official `settings.section` slot and shows as the Settings sidebar "Model Extensions" section.
 - It doesn't modify any official dsh client bundle, so dsh upgrades don't require reinstalling or rerunning anything.
 
-### Option 1: published to npm (example)
+### Option 1: published npm package
 
 ```bash
-dsh plugin --profile web add @Kinsman4249/dsh-llm-pi-ai-headers
+dsh plugin --profile <profile> add @Kinsman4249/dsh-llm-pi-ai-headers
 ```
 
-Then restart dsh web and hard-refresh the browser.
+Replace `<profile>` with the target profile, restart DSH, and hard-refresh the browser.
 
 ### Option 2: install directly from Git (no clone needed)
 
 ```bash
 # Most common: install the GitHub repo directly
-dsh plugin --profile web add "git+https://github.com/Kinsman4249/dsh-llm-pi-ai-headers.git"
+dsh plugin --profile <profile> add "git+https://github.com/Kinsman4249/dsh-llm-pi-ai-headers.git"
 
 # You can also pick a tag / branch / commit
-dsh plugin --profile web add "github:Kinsman4249/dsh-llm-pi-ai-headers#v0.7.0"
-dsh plugin --profile web add "git+https://github.com/Kinsman4249/dsh-llm-pi-ai-headers.git#main"
+dsh plugin --profile <profile> add "github:Kinsman4249/dsh-llm-pi-ai-headers#<tag-or-branch>"
+dsh plugin --profile <profile> add "git+https://github.com/Kinsman4249/dsh-llm-pi-ai-headers.git#main"
 ```
 
-dsh uses pnpm internally, so any git dependency syntax pnpm supports works. After installing, restart dsh web and hard-refresh the browser.
+dsh uses pnpm internally, so any git dependency syntax pnpm supports works. Replace `<profile>` and `<tag-or-branch>`, then restart DSH and hard-refresh the browser.
 
 ### Option 3: install from a local repo
 
 ```bash
-git clone https://github.com/Kinsman4249/dsh-llm-pi-ai-headers.git
-cd dsh-llm-pi-ai-headers
+git clone https://github.com/Kinsman4249/dsh-llm-pi-ai-headers.git <path-to-repo>
+cd <path-to-repo>
 
-# Add this directory as a local package to the web profile
-dsh plugin --profile web add "file:."
+# Add this directory as a local package to the target profile
+dsh plugin --profile <profile> add "file:."
 ```
 
 Or add it manually to the profile:
 
 ```bash
-cd ~/.dsh/profiles/web
-pnpm add "file:/path/to/dsh-llm-pi-ai-headers"
+pnpm add "file:<path-to-repo>" --dir ~/.dsh/profiles/<profile>
 ```
+
+The default profile directory is `~/.dsh/profiles/<profile>`; replace it if your `DSH_HOME` differs.
 
 After restarting dsh, the request-header editor appears under:
 
@@ -102,12 +103,12 @@ If you used `node install.mjs` before, clean up the old manual patches first; ot
 node uninstall.mjs --purge
 
 # Then reinstall the standard package
-dsh plugin --profile web add @Kinsman4249/dsh-llm-pi-ai-headers
+dsh plugin --profile <profile> add @Kinsman4249/dsh-llm-pi-ai-headers
 # Or install locally:
-dsh plugin --profile web add "file:."
+dsh plugin --profile <profile> add "file:."
 ```
 
-Or manually remove these two old entries from `~/.dsh/profiles/web/cordis.patch.yml`:
+Or manually remove these two old entries from `~/.dsh/profiles/<profile>/cordis.patch.yml`:
 
 ```yaml
 - id: llm-pi-ai
@@ -138,8 +139,8 @@ node install.mjs
 
 The old install script automatically:
 
-1. Locates the dsh data directory (default `~/.dsh`, override with `--home`) and writes the plugin file `profiles/web/src/llm-pi-ai.mjs`.
-2. Merges `profiles/web/cordis.patch.yml`: disables the official `llm-pi-ai` and inserts the replacement plugin (idempotent, safe to rerun).
+1. Locates the dsh data directory (default `~/.dsh`, override with `--home`) and writes the plugin file into its target profile's `src/llm-pi-ai.mjs`; the old script targets the `web` profile.
+2. Merges that profile's `cordis.patch.yml`: disables the official `llm-pi-ai` and inserts the replacement plugin (idempotent, safe to rerun).
 3. Locates the dsh client package (`dsh-client-ui-settings-models/lib/client.js`, resolved through profile symlinks) and applies the frontend patch (the first run backs up the original as `client.js.dsh-zen.bak`; rerun the script after a dsh upgrade to reapply the patch).
 
 Note: the old install gives you a replacement-adapter implementation, so its behavior differs from the standard version (see "Features" above). New users shouldn't use it.
@@ -157,7 +158,7 @@ The `DSH_HOME` environment variable can also set the data directory.
 
 ## Usage
 
-1. Restart the dsh web process.
+1. Restart DSH.
 2. Hard-refresh the browser (Ctrl+F5).
 3. Open Settings -> Model Extensions.
 4. Pick a provider and add request headers, for example:
@@ -225,7 +226,7 @@ The next request automatically moves to the next key, so one bad key usually jus
 ### Standard install
 
 ```bash
-dsh plugin --profile web remove @Kinsman4249/dsh-llm-pi-ai-headers
+dsh plugin --profile <profile> remove @Kinsman4249/dsh-llm-pi-ai-headers
 ```
 
 The official `llm-pi-ai` adapter is never modified, so uninstalling restores the official behavior (`User-Agent` in `headers` goes back to being filtered and not injected).
@@ -271,13 +272,13 @@ dsh-llm-pi-ai-headers/
 
 MIT
 
-## Cloudflare Access tunnel provider (Kinsman4249 fork)
+## Cloudflare Access tunnel provider
 
-This repo is the Kinsman4249 fork of `xsluck/dsh-llm-pi-ai-headers`. It targets DeepSeek Harness 0.4.0-rc.1. Configure an `omlx-tunnel` provider in the profile's `llm-pi-ai.providers` dictionary at `https://inference.ethanantonio.com/v1`; the bundle adds the `llm-pi-ai/request-headers` listener. Keeping it in the dictionary lets both the official Models page and Model Extensions list it beside `local_mac`. On each `omlx-tunnel` request the listener reads the newest `~/.cloudflared/inference.ethanantonio.com-*-token` file and sends `Cookie: CF_Authorization=<jwt>`. The token is never stored in configuration, and a renewed token is picked up on the next request.
+This fork adds a Cloudflare Access tunnel provider (`omlx-tunnel`) while keeping the official `llm-pi-ai` adapter. Configure a tunnel provider in the profile's `llm-pi-ai.providers` dictionary at your tunnel origin URL (for example `https://<tunnel-host>/v1`); the bundle adds the `llm-pi-ai/request-headers` listener. Keeping the provider in the dictionary lets both the official Models page and Model Extensions list it beside your other providers. On each tunnel request the listener reads the newest Access token file matching `cloudflareAccess.tokenGlob` and sends `Cookie: CF_Authorization=<jwt>` by default. The token is never stored in configuration, and a renewed token is picked up on the next request.
 
-If the token is missing or expired, the request fails with a safe message asking for `cloudflared access login https://inference.ethanantonio.com`. The route's API key still resolves from the `OMLX_API_KEY` credential ref. `cloudflareAccess.provider`, `tokenGlob`, `cookieName`, and `loginUrl` can be overridden in the plugin row config.
+If the token is missing or expired, the request fails with a safe message asking for `cloudflared access login <loginUrl>`. The route's API key resolves through the provider's `apiKeyEnv` credential reference. Override `cloudflareAccess.provider`, `tokenGlob`, `cookieName`, and `loginUrl` for your own tunnel setup; the plugin ships defaults for one tunnel deployment, so set them to match yours.
 
-The listener also sets `Accept-Encoding: identity` on tunnel requests. DSH's Node fetch transport asks for gzip/deflate by default, and the tunnel + oMLX SSE path terminated with a tool-rich request when compression was negotiated; identity encoding makes the same request complete. `acceptEncoding` can be overridden in the plugin row config.
+The listener also sets `Accept-Encoding: identity` on tunnel requests by default. DSH's Node fetch transport asks for gzip/deflate, and a tunnel + upstream SSE path can terminate with a tool-rich request when compression is negotiated; identity encoding lets the request complete. `acceptEncoding` can be overridden in the plugin row config.
 
 ## Cloudflare tunnel check
 
@@ -289,6 +290,6 @@ Model Extensions now shows a "Cloudflare tunnel check" card listing the active s
 - whether the newest Access token file is valid or expired;
 - whether the local origin probe answers HTTP 200 or 401.
 
-When a check fails, the card gives next steps: install the official cloudflared client from https://github.com/cloudflare/cloudflared/releases (or brew install cloudflared), load/restart the launch agent, run `cloudflared access login`, or check oMLX on port 8000. Optional config keys `originUrl` and `cloudflaredPath` override the probe URL and binary location.
+When a check fails, the card gives next steps: install the official cloudflared client from https://github.com/cloudflare/cloudflared/releases (or brew install cloudflared), load/restart the launch agent, run `cloudflared access login <loginUrl>`, or check your tunnel origin URL. Optional config keys `originUrl` and `cloudflaredPath` override the probe URL and binary location.
 
 For the tunnel provider, the Custom request headers section also displays a note that the built-in `Cookie: CF_Authorization` and `Accept-Encoding: identity` headers are injected automatically per request and are not listed there; that list only holds extra provider headers.
