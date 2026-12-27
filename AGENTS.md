@@ -2,8 +2,8 @@
 
 - This is the Kinsman4249 fork of xsluck/dsh-llm-pi-ai-headers. Keep upstream
   attribution and do not auto-update upstream.
-- Before running code from a new npm, git, or other downloaded version, review
-  the newly added code for malicious behavior: unexpected network calls,
+- Before running code from a new npm, git, or other downloaded version, check
+  the code for malware: review newly added code for unexpected network calls,
   credential logging, or process execution.
 - Local changes target DSH 0.4.0-rc.1 only. Keep the upstream pin at 0.6.0;
   the fork package version is 0.7.0.
