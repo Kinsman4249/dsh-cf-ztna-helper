@@ -293,3 +293,8 @@ cloudflared client from https://github.com/cloudflare/cloudflared/releases (or
 brew install cloudflared), load/restart the launch agent, run
 `cloudflared access login`, or check oMLX on port 8000. Optional config keys
 `originUrl` and `cloudflaredPath` override the probe URL and binary location.
+
+For the tunnel provider, the Custom request headers section also displays a
+note that the built-in `Cookie: CF_Authorization` and `Accept-Encoding:
+identity` headers are injected automatically per request and are not listed
+there; that list only holds extra provider headers.
