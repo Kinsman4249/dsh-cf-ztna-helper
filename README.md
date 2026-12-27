@@ -19,6 +19,14 @@ Package name: `@Kinsman4249/dsh-llm-pi-ai-headers` (upstream package `dsh-llm-pi
 - Fork features: Cloudflare Access tunnel provider (`omlx-tunnel`), request-headers listener that injects `CF_Authorization` and sets `Accept-Encoding: identity`, tunnel check card/button, and the Model Extensions note for built-in headers.
 - Release history and tags are in [CHANGELOG.md](CHANGELOG.md); upstream pin stays 0.6.0 and fork package version is 0.7.0.
 
+## DSH compatibility
+
+Tested DeepSeek Harness versions and the release/branch to use for each:
+
+| DSH version | Release/branch to use | Verification notes |
+|---|---|---|
+| `0.4.0-rc.1` | `main`, release `v0.9.0` (fork package `0.7.0`; upstream pin `0.6.0`) | 30 upstream tests pass; live desktop Model Extensions and tunnel check verified |
+
 ## Features
 
 - Per-provider request headers: the editor appears in the Settings sidebar "Model Extensions" section, between "Models" and "Plugins".
