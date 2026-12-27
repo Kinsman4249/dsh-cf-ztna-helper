@@ -17,7 +17,7 @@ Package name: `@Kinsman4249/dsh-llm-pi-ai-headers` (upstream package `dsh-llm-pi
 - README rewritten English-only in direct practical voice.
 - Added icon.svg and wired icon metadata and exports.
 - Fork features: Cloudflare Access tunnel provider (`omlx-tunnel`), request-headers listener that injects `CF_Authorization` and sets `Accept-Encoding: identity`, tunnel check card/button, and the Model Extensions note for built-in headers.
-- Release history and tags are in [CHANGELOG.md](CHANGELOG.md); upstream pin stays 0.6.0 and fork package version is 0.7.0.
+- Release history and tags are in [CHANGELOG.md](CHANGELOG.md); upstream pin stays 0.6.0 and fork package version is 0.9.3.
 
 ## Pinning for cybersecurity
 

@@ -4,6 +4,13 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-27
+
+### Changed
+
+- Added a `## Pinning for cybersecurity` note to README.md explaining that upstream fork xsluck/dsh-llm-pi-ai-headers package 0.6.0 is pinned for cybersecurity reasons and the automated tooling chain checks downloaded upstream code.
+- Genericized README install and usage directions with `<profile>` and `<path-to-repo>` placeholders; replaced personal Cloudflare tunnel host, token glob, credential name, and provider details with generic config instructions.
+
 ## [0.9.2] - 2026-12-27
 
 ### Changed
