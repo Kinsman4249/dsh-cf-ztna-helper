@@ -4,6 +4,8 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-27
+
 ## [0.9.4] - 2026-12-27
 
 ### Changed
