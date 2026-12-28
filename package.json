@@ -1,7 +1,7 @@
 {
   "name": "@Kinsman4249/dsh-llm-pi-ai-headers",
-  "version": "0.7.0",
-  "description": "DeepSeek Harness LLM header injector with key-pool round-robin, plus a Cloudflare Access tunnel provider that sends the stored CF_Authorization cookie per request.",
+  "version": "0.8.0",
+  "description": "DeepSeek Harness LLM header injector with key-pool round-robin, plus automatic Cloudflare Access (ZTNA) sign-in and CF_Authorization cookie injection derived from each provider's baseURL.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -17,13 +17,15 @@
     "patches",
     "install.mjs",
     "uninstall.mjs",
+    "bootstrap.sh",
+    "bootstrap.ps1",
     "README.md",
     "icon.svg",
     "LICENSE",
     "AGENTS.md"
   ],
   "scripts": {
-    "test": "node --check lib/index.js && node --check lib/client.js && node --check plugin/llm-pi-ai.mjs && node test-rotation.mjs && echo OK"
+    "test": "node --check lib/index.js && node --check lib/client.js && node --check plugin/llm-pi-ai.mjs && node --check plugin/cloudflare-ztna.mjs && node test-rotation.mjs && node test-cloudflare-ztna.mjs && echo OK"
   },
   "keywords": [
     "deepseek-harness",
@@ -35,6 +37,8 @@
     "key-pool",
     "key-rotation",
     "round-robin",
+    "cloudflare-access",
+    "ztna",
     "opencode",
     "user-agent",
     "zen"

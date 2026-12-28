@@ -1,10 +1,20 @@
-# dsh-llm-pi-ai-headers fork - official adapter kept; Access header injector.
+# dsh-llm-pi-ai-headers fork - official adapter kept; automatic Cloudflare
+# Access (ZTNA) sign-in plus CF_Authorization cookie injection.
 #
 # The omlx-tunnel provider lives in the profile's llm-pi-ai.providers
 # dictionary so the official Models page and Model Extensions section both
-# list it beside local_mac. The plugin injects Cookie: CF_Authorization=<jwt>
-# from the newest cloudflared token file and forces Accept-Encoding: identity
-# on every omlx-tunnel request; no token is stored in this file.
+# list it beside local_mac. For a known ZTNA provider the plugin reads the
+# newest cloudflared token file for its baseURL hostname, injects
+# Cookie: CF_Authorization=<jwt>, and forces Accept-Encoding: identity. A
+# missing/expired token or an observed Cloudflare Access challenge starts
+# `cloudflared access login https://<hostname>` in the browser; the failed
+# request is not retried. No token is stored in this file.
+#
+# The cloudflareAccess row below is optional: omit it (or any field) to derive
+# provider/tokenGlob/loginUrl from the provider baseURL on challenge evidence.
+# The values here are an explicit override for the omlx-tunnel endpoint.
+# cloudflaredPath is also optional; cloudflared is found on PATH or verified
+# and downloaded to ~/.dsh/cache/cloudflared/2026.12.2/ when missing.
 - insert:
     - id: llm-pi-ai-headers
       name: '@Kinsman4249/dsh-llm-pi-ai-headers'
@@ -16,3 +26,4 @@
           cookieName: CF_Authorization
           loginUrl: https://inference.ethanantonio.com
           acceptEncoding: identity
+          # cloudflaredPath: /absolute/path/to/cloudflared

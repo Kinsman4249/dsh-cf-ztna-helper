@@ -27,6 +27,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const HOME = process.env.DSH_HOME || path.join(process.env.USERPROFILE || process.env.HOME || '', '.dsh')
 const PLUGIN_ID = 'llm-pi-ai-compat'
 const PLUGIN_FILE = 'llm-pi-ai.mjs'
+const PLUGIN_FILES = ['llm-pi-ai.mjs', 'cloudflare-ztna.mjs']
 const NS_OFFICIAL = 'llm-pi-ai'
 
 function fail(msg) {
@@ -185,16 +186,21 @@ async function patchCordis(args) {
   await fs.mkdir(srcDir, { recursive: true })
   const patchYml = path.join(args.home, 'profiles', 'web', 'cordis.patch.yml')
 
-  // --- 1. server plugin file -------------------------------------------------
-  const pluginSrc = path.join(__dirname, 'plugin', PLUGIN_FILE)
-  const pluginDst = path.join(srcDir, PLUGIN_FILE)
-  const existing = await fs.readFile(pluginDst, 'utf8').catch(() => null)
-  if (existing === (await fs.readFile(pluginSrc, 'utf8'))) {
-    log('server', `plugin up to date: ${pluginDst}`)
-  } else {
-    await fs.writeFile(pluginDst, await fs.readFile(pluginSrc))
-    log('server', `plugin written: ${pluginDst}`)
+  // --- 1. server plugin files ------------------------------------------------
+  // llm-pi-ai.mjs imports cloudflare-ztna.mjs relatively, so both must land in
+  // the same profile src directory.
+  for (const file of PLUGIN_FILES) {
+    const pluginSrc = path.join(__dirname, 'plugin', file)
+    const pluginDst = path.join(srcDir, file)
+    const existing = await fs.readFile(pluginDst, 'utf8').catch(() => null)
+    if (existing === (await fs.readFile(pluginSrc, 'utf8'))) {
+      log('server', `plugin up to date: ${pluginDst}`)
+    } else {
+      await fs.writeFile(pluginDst, await fs.readFile(pluginSrc))
+      log('server', `plugin written: ${pluginDst}`)
+    }
   }
+  const pluginDst = path.join(srcDir, PLUGIN_FILE)
 
   // --- 2. cordis.patch.yml ---------------------------------------------------
   let yml = await fs.readFile(patchYml, 'utf8').catch(() => '')

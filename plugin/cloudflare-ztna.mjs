@@ -1,0 +1,776 @@
+/**
+ * Cloudflare Access (ZTNA) helpers for dsh-llm-pi-ai-headers.
+ *
+ * ZTNA-only: these helpers act on an observed Cloudflare Access challenge or
+ * on a provider the plugin already knows is ZTNA. Plain OpenAI-compatible
+ * endpoints never emit the Cloudflare markers, so they are never touched.
+ *
+ * The module is self-contained (only Node built-ins) so the legacy installer
+ * can copy it next to plugin/llm-pi-ai.mjs.
+ */
+import { spawn as nodeSpawn, spawnSync as nodeSpawnSync } from 'node:child_process'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import zlib from 'node:zlib'
+
+// Pinned cloudflared release. Cloudflare does not publish a checksums file
+// (cloudflare/cloudflared issue #1617), so integrity is verified against the
+// release asset digests pinned below. Do not use the .deb/.rpm/.msi assets.
+export const CLOUDFLARED_VERSION = '2026.12.2'
+export const CLOUDFLARED_DOWNLOAD_BASE = 'https://github.com/cloudflare/cloudflared/releases/download'
+export const CLOUDFLARED_LOGIN_TIMEOUT_MS = 30 * 60 * 1000
+
+export const CLOUDFLARED_ASSETS = Object.freeze({
+  'darwin/arm64': Object.freeze({
+    asset: 'cloudflared-darwin-arm64.tgz',
+    sha256: '9a01239dc2fbdb1af4b7ea7230db612069ae2e6a2ca4466ee70e18b04b7156e3',
+    archive: 'tgz',
+  }),
+  'darwin/x64': Object.freeze({
+    asset: 'cloudflared-darwin-amd64.tgz',
+    sha256: 'f64432dc7b116f78f70853900cc2bb2fd8bc2d9b38acd704b23dcdce2cacfa97',
+    archive: 'tgz',
+  }),
+  'linux/x64': Object.freeze({
+    asset: 'cloudflared-linux-amd64',
+    sha256: '758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2',
+    archive: undefined,
+  }),
+  'linux/arm64': Object.freeze({
+    asset: 'cloudflared-linux-arm64',
+    sha256: '4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947',
+    archive: undefined,
+  }),
+  'linux/arm': Object.freeze({
+    asset: 'cloudflared-linux-arm',
+    sha256: 'e175a36a85d351d0eb2078bd1f7b7b1ce65330644ab85ce30849244f4eb60010',
+    archive: undefined,
+  }),
+  'linux/ia32': Object.freeze({
+    asset: 'cloudflared-linux-386',
+    sha256: 'ebd67ce26bd6853563b4c1d54ab08f9a48dae125a5de07fd3274c9e1dccc85a2',
+    archive: undefined,
+  }),
+  'win32/x64': Object.freeze({
+    asset: 'cloudflared-windows-amd64.exe',
+    sha256: '6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264',
+    archive: undefined,
+  }),
+  'win32/ia32': Object.freeze({
+    asset: 'cloudflared-windows-386.exe',
+    sha256: '017709a6d7e6bebb1e6691a0e856002a78ba1431531a31495ce85a04c69305b1',
+    archive: undefined,
+  }),
+})
+
+const ACCESS_HOST_RE = /\.cloudflareaccess\.com$/i
+const ACCESS_PATH_RE = /\/cdn-cgi\/access\//i
+const CLOUDFLARE_ACCESS_CHALLENGE_RE = /^\s*cloudflare-access\b/i
+
+function textOf(value) {
+  if (typeof value === 'string') return value
+  if (value === undefined || value === null) return ''
+  return String(value)
+}
+
+export function expandHome(value, env = process.env) {
+  const home = env?.USERPROFILE || env?.HOME || os.homedir()
+  if (value === '~') return home
+  if (value.startsWith('~/') || value.startsWith('~\\')) return path.join(home, value.slice(2))
+  return value
+}
+
+export function globRegex(base) {
+  let pattern = ''
+  for (const ch of base) {
+    if (ch === '*') pattern += '.*'
+    else if (ch === '?') pattern += '.'
+    else if ('\\^$+?.()|{}[]'.includes(ch)) pattern += '\\' + ch
+    else pattern += ch
+  }
+  return new RegExp('^' + pattern + '$')
+}
+
+export function newestAccessTokenFile(glob) {
+  const expanded = expandHome(glob)
+  const dir = path.dirname(expanded)
+  const regex = globRegex(path.basename(expanded))
+  let names
+  try {
+    names = fs.readdirSync(dir)
+  } catch {
+    return undefined
+  }
+  let newest
+  for (const name of names) {
+    if (!regex.test(name)) continue
+    const candidate = path.join(dir, name)
+    try {
+      const stat = fs.statSync(candidate)
+      if (!stat.isFile()) continue
+      if (newest === undefined || stat.mtimeMs > newest.mtimeMs) newest = { path: candidate, mtimeMs: stat.mtimeMs }
+    } catch {
+      // Ignore a token file that disappears while being scanned.
+    }
+  }
+  return newest?.path
+}
+
+export function decodeJwtPayload(token) {
+  const parts = String(token).split('.')
+  if (parts.length !== 3) throw new Error('not a JWT')
+  return JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))
+}
+
+export function readAccessTokenFromFile(file) {
+  const raw = fs.readFileSync(file, 'utf8').trim()
+  let token = raw
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed !== null && typeof parsed === 'object' && typeof parsed.token === 'string') token = parsed.token.trim()
+  } catch {
+    // A raw JWT file is also accepted.
+  }
+  return token
+}
+
+function headerValue(headers, name) {
+  if (headers === undefined || headers === null) return ''
+  if (typeof headers.get === 'function') {
+    try {
+      const value = headers.get(name)
+      if (value !== undefined && value !== null) return textOf(value)
+      // Some minimal header objects expose only get() but not case folding.
+      if (typeof headers.forEach === 'function') {
+        let found = ''
+        headers.forEach((v, k) => {
+          if (String(k).toLowerCase() === name.toLowerCase()) found = textOf(v)
+        })
+        return found
+      }
+      return ''
+    } catch {
+      return ''
+    }
+  }
+  if (typeof headers !== 'object') return ''
+  const wanted = name.toLowerCase()
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() !== wanted) continue
+    const value = headers[key]
+    return Array.isArray(value) ? value.map(textOf).join(', ') : textOf(value)
+  }
+  return ''
+}
+
+export function hostnameFromChallengeUrl(urlString) {
+  if (typeof urlString !== 'string' || urlString.trim().length === 0) return undefined
+  try {
+    const parsed = new URL(urlString.trim())
+    if (!ACCESS_HOST_RE.test(parsed.hostname) || !ACCESS_PATH_RE.test(parsed.pathname)) return undefined
+    // Verified live shape: https://<team>.cloudflareaccess.com/cdn-cgi/access/login/<protected-host>?...
+    const match = /\/cdn-cgi\/access\/login\/([^/]+)/i.exec(parsed.pathname)
+    if (match !== null) {
+      let value = match[1]
+      try {
+        value = decodeURIComponent(value)
+      } catch {
+        // Keep the raw path segment when it is not valid percent encoding.
+      }
+      return value.toLowerCase()
+    }
+    for (const key of ['host', 'hostname', 'host_name', 'redirect_host']) {
+      const value = parsed.searchParams.get(key)
+      if (typeof value === 'string' && value.length > 0) return value.toLowerCase()
+    }
+    const meta = parsed.searchParams.get('meta')
+    if (meta !== null && meta.length > 0) {
+      try {
+        const parts = meta.split('.')
+        if (parts.length >= 2) {
+          const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))
+          if (typeof payload?.hostname === 'string' && payload.hostname.length > 0) return payload.hostname.toLowerCase()
+        }
+      } catch {
+        // A malformed meta token is not fatal; other markers may carry the host.
+      }
+    }
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function hostnameFromWwwAuth(wwwAuth) {
+  if (typeof wwwAuth !== 'string') return undefined
+  // Live shape: Cloudflare-Access resource_metadata="https://<host>/.well-known/..."
+  const match = /https?:\/\/[^\s"',;]+/i.exec(wwwAuth)
+  if (match === null) return undefined
+  try {
+    const parsed = new URL(match[0])
+    if (ACCESS_HOST_RE.test(parsed.hostname)) {
+      const fromChallenge = hostnameFromChallengeUrl(match[0])
+      if (fromChallenge !== undefined) return fromChallenge
+    }
+    return parsed.hostname.toLowerCase() || undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function hostnameFromLoginUrl(loginUrl) {
+  if (typeof loginUrl !== 'string' || loginUrl.trim().length === 0) return undefined
+  try {
+    const parsed = new URL(loginUrl.trim())
+    return parsed.hostname.toLowerCase() || undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Detect Cloudflare Access challenge markers on a fetch Response-like object.
+ * Accepts a real Response (headers.get) or a plain headers object.
+ */
+export function detectCloudflareAccessChallenge(response) {
+  if (response === undefined || response === null) return undefined
+  const location = headerValue(response.headers, 'location').trim()
+  const wwwAuth = headerValue(response.headers, 'www-authenticate').trim()
+  const url = typeof response.url === 'string' ? response.url.trim() : ''
+
+  let locationHit = false
+  if (location.length > 0) {
+    try {
+      const parsed = new URL(location)
+      locationHit = ACCESS_HOST_RE.test(parsed.hostname) && ACCESS_PATH_RE.test(parsed.pathname)
+    } catch {
+      locationHit = /^https?:\/\/[^\s/]+\.cloudflareaccess\.com\/cdn-cgi\/access\//i.test(location)
+    }
+  }
+
+  const wwwAuthHit = CLOUDFLARE_ACCESS_CHALLENGE_RE.test(wwwAuth)
+
+  let urlHit = false
+  if (url.length > 0) {
+    try {
+      const parsed = new URL(url)
+      urlHit = ACCESS_HOST_RE.test(parsed.hostname) && ACCESS_PATH_RE.test(parsed.pathname)
+    } catch {
+      urlHit = /\.cloudflareaccess\.com\/cdn-cgi\/access\//i.test(url)
+    }
+  }
+
+  if (!locationHit && !wwwAuthHit && !urlHit) return undefined
+  const kind = locationHit ? 'redirect' : wwwAuthHit ? 'www-authenticate' : 'final-url'
+  const hostname = (locationHit ? hostnameFromChallengeUrl(location) : undefined)
+    ?? (urlHit ? hostnameFromChallengeUrl(url) : undefined)
+    ?? (wwwAuthHit ? hostnameFromWwwAuth(wwwAuth) : undefined)
+
+  return {
+    kind,
+    ...(location.length > 0 ? { location } : {}),
+    ...(wwwAuth.length > 0 ? { wwwAuth } : {}),
+    ...(url.length > 0 ? { url } : {}),
+    ...(hostname !== undefined ? { hostname } : {}),
+  }
+}
+
+/**
+ * Derive the ZTNA auth material from a provider baseURL. Name-agnostic.
+ */
+export function ztnaFromBaseURL(baseURL) {
+  if (typeof baseURL !== 'string' || baseURL.trim().length === 0) return undefined
+  let parsed
+  try {
+    parsed = new URL(baseURL.trim())
+  } catch {
+    return undefined
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined
+  const hostname = parsed.hostname.toLowerCase()
+  if (hostname.length === 0) return undefined
+  return {
+    hostname,
+    loginUrl: `https://${hostname}`,
+    tokenGlob: `~/.cloudflared/${hostname}-*-token`,
+  }
+}
+
+/**
+ * Read the newest cloudflared token file for a hostname, validate the JWT exp
+ * (reject tokens expiring within 30s), and return the Cookie header value.
+ * Error messages name the hostname/login URL and never include token values.
+ */
+export function cookieForHostname(hostname, cookieName = 'CF_Authorization', tokenGlob) {
+  const host = typeof hostname === 'string' && hostname.trim().length > 0 ? hostname.trim() : undefined
+  if (host === undefined) throw new Error('Cloudflare Access hostname is required; run: cloudflared access login <loginUrl>')
+  const loginUrl = `https://${host}`
+  const glob = typeof tokenGlob === 'string' && tokenGlob.trim().length > 0
+    ? tokenGlob.trim()
+    : `~/.cloudflared/${host}-*-token`
+  const file = newestAccessTokenFile(glob)
+  if (file === undefined) {
+    throw new Error(`No Cloudflare Access token for ${host}; sign in with: cloudflared access login ${loginUrl}`)
+  }
+  let token
+  try {
+    token = readAccessTokenFromFile(file)
+  } catch (error) {
+    throw new Error(`Could not read the Cloudflare Access token for ${host}: ${error instanceof Error ? error.message : String(error)}; run: cloudflared access login ${loginUrl}`)
+  }
+  let payload
+  try {
+    payload = decodeJwtPayload(token)
+  } catch {
+    throw new Error(`Cloudflare Access token for ${host} is not a valid JWT; run: cloudflared access login ${loginUrl}`)
+  }
+  const exp = typeof payload?.exp === 'number' ? payload.exp : undefined
+  if (exp === undefined || exp <= Math.floor(Date.now() / 1000) + 30) {
+    throw new Error(`Cloudflare Access token for ${host} is expired or has no expiry; run: cloudflared access login ${loginUrl}`)
+  }
+  return `${cookieName}=${token}`
+}
+
+export function sha256Hex(buffer) {
+  const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer)
+  return crypto.createHash('sha256').update(bytes).digest('hex')
+}
+
+export function verifySha256(buffer, expected, label = 'download') {
+  const actual = sha256Hex(buffer)
+  const wanted = String(expected).toLowerCase()
+  if (actual !== wanted) {
+    throw new Error(`SHA-256 mismatch for ${label}: expected ${wanted}, got ${actual}; aborting`)
+  }
+  return actual
+}
+
+export function cloudflaredAssetFor(platform = process.platform, arch = process.arch) {
+  const normalizedArch = arch === 'x86' ? 'ia32' : arch
+  const spec = CLOUDFLARED_ASSETS[`${platform}/${normalizedArch}`]
+  if (spec === undefined) return undefined
+  return {
+    ...spec,
+    platform,
+    arch: normalizedArch,
+    url: `${CLOUDFLARED_DOWNLOAD_BASE}/${CLOUDFLARED_VERSION}/${spec.asset}`,
+  }
+}
+
+/**
+ * Extract the cloudflared binary from the darwin .tgz release asset. A small
+ * tar reader is used instead of an external tar binary so it works on every OS.
+ */
+export function extractCloudflaredFromTgz(tgzBuffer) {
+  let tar
+  try {
+    tar = zlib.gunzipSync(Buffer.isBuffer(tgzBuffer) ? tgzBuffer : Buffer.from(tgzBuffer))
+  } catch (error) {
+    throw new Error(`Could not gunzip the cloudflared archive: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  let offset = 0
+  let pendingName
+  while (offset + 512 <= tar.length) {
+    const header = tar.subarray(offset, offset + 512)
+    if (header.every((byte) => byte === 0)) break
+    const rawName = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '')
+    const sizeText = header.subarray(124, 136).toString('utf8').replace(/\0.*$/, '').trim()
+    const size = sizeText.length > 0 ? parseInt(sizeText, 8) : 0
+    const type = String.fromCharCode(header[156] || 48)
+    const dataStart = offset + 512
+    const data = tar.subarray(dataStart, dataStart + size)
+    if (type === 'L') {
+      // GNU long name: the data block holds the next entry's full path.
+      pendingName = data.toString('utf8').replace(/\0.*$/, '')
+      offset = dataStart + Math.ceil(size / 512) * 512
+      continue
+    }
+    const entryName = pendingName ?? rawName
+    pendingName = undefined
+    const base = entryName.replace(/\\/g, '/').split('/').pop()
+    if ((type === '0' || type === '\0' || type === '7') && base === 'cloudflared') {
+      return Buffer.from(data)
+    }
+    offset = dataStart + Math.ceil(size / 512) * 512
+  }
+  throw new Error('cloudflared binary not found in the darwin tgz archive')
+}
+
+/**
+ * Download the pinned cloudflared asset, verify its SHA-256 before installing,
+ * and cache it under ~/.dsh/cache/cloudflared/<version>/. No system changes.
+ */
+export async function downloadCloudflared({
+  platform = process.platform,
+  arch = process.arch,
+  env = process.env,
+  logger,
+  fetch: fetchImpl = globalThis.fetch,
+  cacheDir,
+} = {}) {
+  const spec = cloudflaredAssetFor(platform, arch)
+  if (spec === undefined) {
+    throw new Error(`No pinned cloudflared ${CLOUDFLARED_VERSION} asset for ${platform}/${arch}`)
+  }
+  const dir = typeof cacheDir === 'string' && cacheDir.length > 0
+    ? cacheDir
+    : path.join(expandHome('~/.dsh/cache/cloudflared', env), CLOUDFLARED_VERSION)
+  const binaryName = platform === 'win32' ? 'cloudflared.exe' : 'cloudflared'
+  const binaryPath = path.join(dir, binaryName)
+  const markerPath = path.join(dir, '.verified')
+
+  try {
+    if (fs.existsSync(binaryPath) && fs.existsSync(markerPath) && fs.readFileSync(markerPath, 'utf8').trim() === spec.sha256) {
+      return binaryPath
+    }
+  } catch {
+    // A broken cache entry falls through to a fresh verified download.
+  }
+
+  if (typeof fetchImpl !== 'function') throw new Error('cloudflared download requires a fetch implementation')
+  const response = await fetchImpl(spec.url, { redirect: 'follow' })
+  if (response === undefined || response === null || response.ok === false || (typeof response.status === 'number' && response.status >= 400)) {
+    const status = response?.status ?? 'unknown'
+    throw new Error(`cloudflared download failed: HTTP ${status} from ${spec.url}`)
+  }
+  const bytes = Buffer.from(await response.arrayBuffer())
+  verifySha256(bytes, spec.sha256, spec.asset)
+  const binaryBytes = spec.archive === 'tgz' ? extractCloudflaredFromTgz(bytes) : bytes
+
+  fs.mkdirSync(dir, { recursive: true })
+  const tempPath = `${binaryPath}.tmp-${process.pid}-${Date.now()}`
+  fs.writeFileSync(tempPath, binaryBytes, { mode: platform === 'win32' ? 0o666 : 0o755 })
+  if (platform !== 'win32') {
+    try {
+      fs.chmodSync(tempPath, 0o755)
+    } catch {
+      // Best effort: the write mode already requested 0o755 on POSIX.
+    }
+  }
+  if (platform === 'win32' && fs.existsSync(binaryPath)) {
+    fs.unlinkSync(binaryPath)
+  }
+  fs.renameSync(tempPath, binaryPath)
+  fs.writeFileSync(markerPath, `${spec.sha256}\n`)
+  logger?.info?.(`llm-pi-ai-headers: downloaded verified cloudflared ${CLOUDFLARED_VERSION} (${spec.asset}) to ${binaryPath}`)
+  return binaryPath
+}
+
+function defaultCloudflaredProbe(platform) {
+  if (platform === 'win32') {
+    const result = nodeSpawnSync('cmd', ['/c', 'where', 'cloudflared'], { encoding: 'utf8', timeout: 2000 })
+    const first = (result.stdout || '').trim().split(/\r?\n/)[0]
+    return first || undefined
+  }
+  const result = nodeSpawnSync('sh', ['-c', 'command -v cloudflared'], { encoding: 'utf8', timeout: 2000 })
+  const found = (result.stdout || '').trim()
+  return found || undefined
+}
+
+/**
+ * Find an installed cloudflared binary using platform-aware candidates and a
+ * PATH probe. `probe` is injectable so tests never spawn a shell.
+ */
+export function findCloudflared({
+  cloudflaredPath,
+  platform = process.platform,
+  env = process.env,
+  existsSync = fs.existsSync,
+  probe = defaultCloudflaredProbe,
+} = {}) {
+  const candidates = []
+  if (typeof cloudflaredPath === 'string' && cloudflaredPath.trim().length > 0) candidates.push(cloudflaredPath.trim())
+  if (platform === 'darwin') {
+    candidates.push('/Applications/Cloudflared.app/Contents/MacOS/cloudflared')
+    candidates.push(expandHome('~/.local/bin/cloudflared', env))
+    candidates.push('/opt/homebrew/bin/cloudflared')
+    candidates.push('/usr/local/bin/cloudflared')
+    candidates.push('/usr/bin/cloudflared')
+  } else if (platform === 'win32') {
+    const userProfile = env.USERPROFILE || env.HOME || os.homedir()
+    candidates.push(path.join(userProfile, '.local', 'bin', 'cloudflared.exe'))
+    candidates.push('C:\\Program Files\\Cloudflare\\Cloudflared\\cloudflared.exe')
+    candidates.push('C:\\Program Files (x86)\\Cloudflare\\Cloudflared\\cloudflared.exe')
+    if (env.ProgramFiles) candidates.push(path.join(env.ProgramFiles, 'Cloudflare', 'Cloudflared', 'cloudflared.exe'))
+    if (env['ProgramFiles(x86)']) candidates.push(path.join(env['ProgramFiles(x86)'], 'Cloudflare', 'Cloudflared', 'cloudflared.exe'))
+  } else {
+    // Linux and other POSIX platforms.
+    candidates.push(expandHome('~/.local/bin/cloudflared', env))
+    candidates.push('/usr/local/bin/cloudflared')
+    candidates.push('/usr/bin/cloudflared')
+    candidates.push('/snap/bin/cloudflared')
+  }
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate)) return candidate
+  }
+  let found
+  try {
+    found = probe(platform)
+  } catch {
+    found = undefined
+  }
+  if (typeof found === 'string') {
+    const trimmed = found.trim()
+    if (trimmed.length > 0 && existsSync(trimmed)) return trimmed
+  }
+  return undefined
+}
+
+/**
+ * Resolve cloudflared: installed binary first, verified auto-download fallback.
+ */
+export async function resolveCloudflared({
+  cloudflaredPath,
+  logger,
+  platform = process.platform,
+  arch = process.arch,
+  env = process.env,
+  existsSync = fs.existsSync,
+  probe,
+  fetch: fetchImpl,
+  cacheDir,
+  autoDownload = true,
+} = {}) {
+  const found = findCloudflared({
+    cloudflaredPath,
+    platform,
+    env,
+    existsSync,
+    ...(probe !== undefined ? { probe } : {}),
+  })
+  if (found !== undefined) return found
+  if (!autoDownload) return undefined
+  try {
+    return await downloadCloudflared({
+      platform,
+      arch,
+      env,
+      logger,
+      ...(fetchImpl !== undefined ? { fetch: fetchImpl } : {}),
+      ...(cacheDir !== undefined ? { cacheDir } : {}),
+    })
+  } catch (error) {
+    logger?.warn?.(`llm-pi-ai-headers: cloudflared auto-download failed: ${error instanceof Error ? error.message : String(error)}`)
+    return undefined
+  }
+}
+
+/**
+ * launchctl service check. This feature is macOS-only; other platforms return a
+ * skipped result without spawning launchctl.
+ */
+export function cloudflaredServiceStatus({
+  platform = process.platform,
+  spawnSync = nodeSpawnSync,
+  existsSync = fs.existsSync,
+  getuid = () => (typeof process.getuid === 'function' ? process.getuid() : os.userInfo().uid),
+} = {}) {
+  if (platform !== 'darwin') {
+    return { running: false, detail: `launch agent check is macOS-only; skipped on ${platform}` }
+  }
+  const uid = getuid()
+  const label = 'com.cloudflare.cloudflared'
+  const launchctl = existsSync('/bin/launchctl') ? '/bin/launchctl' : 'launchctl'
+  const result = spawnSync(launchctl, ['print', `gui/${uid}/${label}`], { encoding: 'utf8', timeout: 3000 })
+  if (result.error !== undefined) {
+    return { running: false, detail: `launchctl check failed: ${result.error.message}` }
+  }
+  if (result.status !== 0) {
+    const message = (result.stderr || result.stdout || 'launch agent not loaded').trim().split('\n')[0]
+    return { running: false, detail: message || `${label} launch agent is not loaded` }
+  }
+  const running = /state = running/.test(result.stdout || '')
+  return { running, detail: running ? `${label} launch agent is running` : `${label} launch agent exists but is not running` }
+}
+
+const loginLocks = new Map()
+
+function attachCompletion(result, completion) {
+  Object.defineProperty(result, 'completion', { value: completion, enumerable: false, configurable: true })
+  return result
+}
+
+function extractLoginUrl(output) {
+  const match = /https?:\/\/[^\s"'<>]+/.exec(output)
+  if (match === null) return undefined
+  return match[0].replace(/[),.;]+$/, '')
+}
+
+function signInStartedMessage(hostname, loginUrl) {
+  return `Cloudflare Access sign-in started for ${hostname}. Finish signing in in the browser, then retry the request. If no browser opens, run: cloudflared access login ${loginUrl}`
+}
+
+/**
+ * Start the interactive `cloudflared access login <loginUrl>` flow, one window
+ * per hostname at a time. Resolves as soon as the login is started with
+ * { ok: true, code: 'login-started' } (or 'login-already-running'). The
+ * non-enumerable `completion` property resolves later with logged-in,
+ * login-failed, spawn-error, or timeout. spawn/fetch/platform/arch and friends
+ * are injectable so tests never launch a real browser or download real assets.
+ */
+export function ensureCloudflareLogin(options = {}) {
+  const {
+    hostname,
+    loginUrl,
+    cloudflaredPath,
+    logger,
+    spawn = nodeSpawn,
+    fetch: fetchImpl,
+    platform = process.platform,
+    arch = process.arch,
+    env = process.env,
+    cacheDir,
+    timeoutMs = CLOUDFLARED_LOGIN_TIMEOUT_MS,
+    autoDownload = true,
+    probe,
+    existsSync = fs.existsSync,
+  } = options
+
+  if (typeof hostname !== 'string' || hostname.trim().length === 0) {
+    return Promise.resolve({ ok: false, code: 'invalid-hostname', message: 'Cloudflare Access hostname is required' })
+  }
+  const host = hostname.trim()
+  const targetUrl = typeof loginUrl === 'string' && loginUrl.trim().length > 0 ? loginUrl.trim() : `https://${host}`
+  const existing = loginLocks.get(host)
+  if (existing !== undefined) {
+    const result = {
+      ok: true,
+      code: 'login-already-running',
+      message: `Cloudflare Access sign-in is already running for ${host}; finish it in the browser, then retry the request.`,
+    }
+    if (existing.completion !== undefined) attachCompletion(result, existing.completion)
+    return Promise.resolve(result)
+  }
+
+  // Lock synchronously before any await so concurrent requests cannot launch
+  // two browser sign-ins for the same hostname.
+  const lock = { startedAt: Date.now(), completion: undefined, child: undefined }
+  loginLocks.set(host, lock)
+
+  return (async () => {
+    let binary
+    try {
+      binary = await resolveCloudflared({
+        cloudflaredPath,
+        logger,
+        platform,
+        arch,
+        env,
+        existsSync,
+        probe,
+        fetch: fetchImpl,
+        cacheDir,
+        autoDownload,
+      })
+    } catch {
+      binary = undefined
+    }
+    if (binary === undefined) {
+      if (loginLocks.get(host) === lock) loginLocks.delete(host)
+      return {
+        ok: false,
+        code: 'no-cloudflared',
+        message: `cloudflared is not installed and could not be downloaded for ${host}; install cloudflared or run: cloudflared access login ${targetUrl}`,
+      }
+    }
+
+    let completionResolve
+    const completion = new Promise((resolve) => { completionResolve = resolve })
+    let settled = false
+    let output = ''
+    let timer
+    let loggedLoginUrl
+
+    const finish = (result, killChild = false) => {
+      if (settled) return
+      settled = true
+      if (timer !== undefined) clearTimeout(timer)
+      if (killChild) {
+        try {
+          lock.child?.kill?.()
+        } catch {
+          // Best effort; the login lock still clears below.
+        }
+      }
+      if (loginLocks.get(host) === lock) loginLocks.delete(host)
+      const fromOutput = extractLoginUrl(output)
+      if (fromOutput !== undefined && loggedLoginUrl === undefined) {
+        loggedLoginUrl = fromOutput
+        logger?.info?.(`llm-pi-ai-headers: Cloudflare login URL: ${fromOutput}`)
+      }
+      if (result.ok) {
+        logger?.info?.(`llm-pi-ai-headers: Cloudflare sign-in ${result.code} for ${host}`)
+      } else {
+        logger?.warn?.(`llm-pi-ai-headers: Cloudflare sign-in ${result.code} for ${host}: ${result.message ?? ''}`)
+      }
+      completionResolve(result)
+    }
+
+    const onOutput = (chunk) => {
+      output += String(chunk)
+      const fromOutput = extractLoginUrl(output)
+      if (fromOutput !== undefined && loggedLoginUrl === undefined) {
+        loggedLoginUrl = fromOutput
+        logger?.info?.(`llm-pi-ai-headers: Cloudflare login URL: ${fromOutput}`)
+      }
+    }
+
+    let child
+    try {
+      child = spawn(binary, ['access', 'login', targetUrl], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    } catch (error) {
+      const message = `Could not start cloudflared for ${host}: ${error instanceof Error ? error.message : String(error)}`
+      finish({ ok: false, code: 'spawn-error', message })
+      return { ok: false, code: 'spawn-error', message }
+    }
+    if (child === undefined || child === null) {
+      const message = `Could not start cloudflared for ${host}: spawn returned no process`
+      finish({ ok: false, code: 'spawn-error', message })
+      return { ok: false, code: 'spawn-error', message }
+    }
+
+    lock.child = child
+    lock.completion = completion
+    try {
+      child.unref?.()
+    } catch {
+      // unref is optional for injected fake processes.
+    }
+    child.stdout?.on?.('data', onOutput)
+    child.stderr?.on?.('data', onOutput)
+    child.on?.('error', (error) => {
+      finish({
+        ok: false,
+        code: 'spawn-error',
+        message: `cloudflared failed to start for ${host}: ${error instanceof Error ? error.message : String(error)}`,
+      })
+    })
+    child.on?.('exit', (code, signal) => {
+      if (code === 0) {
+        finish({ ok: true, code: 'logged-in', message: `Cloudflare Access sign-in finished for ${host}` })
+      } else {
+        const detail = signal !== undefined && signal !== null ? `signal ${signal}` : `exit code ${code}`
+        finish({
+          ok: false,
+          code: 'login-failed',
+          message: `Cloudflare Access sign-in failed for ${host} (${detail}); retry with: cloudflared access login ${targetUrl}`,
+        })
+      }
+    })
+    timer = setTimeout(() => {
+      const minutes = Math.max(1, Math.round(timeoutMs / 60000))
+      finish({
+        ok: false,
+        code: 'timeout',
+        message: `Cloudflare Access sign-in timed out after ${minutes} minute(s) for ${host}; retry with: cloudflared access login ${targetUrl}`,
+      }, true)
+    }, timeoutMs)
+    timer.unref?.()
+
+    const started = { ok: true, code: 'login-started', message: signInStartedMessage(host, targetUrl) }
+    attachCompletion(started, completion)
+    return started
+  })()
+}

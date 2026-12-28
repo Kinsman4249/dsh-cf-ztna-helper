@@ -1,15 +1,55 @@
 # dsh-llm-pi-ai-headers
 
-Let dsh support per-provider custom request headers and key-pool round-robin rotation while keeping the official `llm-pi-ai` adapter.
+Let dsh support per-provider custom request headers, key-pool round-robin rotation, and automatic Cloudflare Access (ZTNA) sign-in while keeping the official `llm-pi-ai` adapter.
 
-Older versions of this plugin disabled and replaced the official adapter, so they had to parse SSE streams themselves and carried contract risks like truncated arguments causing 400s and `reasoning_content` pass-back. This version uses the B approach: the official adapter stays intact (stream parsing, reasoning pass-back, tool calls, context-window checks, and the rest are all handled by the official pi-ai), and the plugin only does two things. It puts back the `user-agent` that the official adapter drops when filtering attribution headers at the last layer of the request, and it rotates multiple API keys into configured request headers.
+Older versions of this plugin disabled and replaced the official adapter, so they had to parse SSE streams themselves and carried contract risks like truncated arguments causing 400s and `reasoning_content` pass-back. This version uses the B approach: the official adapter stays intact (stream parsing, reasoning pass-back, tool calls, context-window checks, and the rest are all handled by the official pi-ai), and the plugin puts back the `user-agent` that the official adapter drops when filtering attribution headers at the last layer of the request, rotates multiple API keys into configured request headers, and adds Cloudflare Access handling for ZTNA-protected providers.
 
 Typical uses:
 
 - OpenCode Zen's free tier rejects non-opencode `User-Agent` values (HTTP 429/403). With this plugin, add `User-Agent: opencode/1.18.18` to the `opencode` provider and it works reliably.
 - Configure several API keys for one provider; the plugin rotates them round-robin to get around single-key rate limits.
+- Cloudflare Access (ZTNA) protected providers: sign in automatically when the Access session is missing or expired; subsequent requests carry the derived `CF_Authorization` cookie.
 
 Package name: `@Kinsman4249/dsh-llm-pi-ai-headers` (upstream package `dsh-llm-pi-ai-headers`). Upstream source: [xsluck/dsh-llm-pi-ai-headers](https://github.com/xsluck/dsh-llm-pi-ai-headers).
+
+## One-command setup
+
+Install the portable cloudflared binary and add this plugin to the current DeepSeek Harness profile with one command.
+
+macOS / Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Kinsman4249/dsh-llm-pi-ai-headers/main/bootstrap.sh | sh
+```
+
+Windows PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/Kinsman4249/dsh-llm-pi-ai-headers/main/bootstrap.ps1 | iex
+```
+
+The bootstrap scripts are the source of truth; this README only exposes the one command. Both scripts:
+
+1. Detect the OS and architecture and select the pinned portable cloudflared `2026.12.2` asset from the official Cloudflare GitHub releases.
+2. Download over HTTPS and verify the pinned SHA-256 digest (Cloudflare publishes no release checksums file). Abort on a mismatch; nothing is installed.
+3. Install cloudflared under the user's home: `~/.local/bin/cloudflared` on macOS/Linux, `%USERPROFILE%\.local\bin\cloudflared.exe` on Windows. No sudo, no admin rights, and no system-wide changes.
+4. Find the current DSH profile: `DSH_PROFILE` wins; otherwise `desktop` if `$DSH_HOME/profiles/desktop` exists, else `web` if present. `DSH_HOME` defaults to `~/.dsh` (`%USERPROFILE%\.dsh` on Windows).
+5. Add the plugin with `dsh plugin --profile <profile> add github:Kinsman4249/dsh-llm-pi-ai-headers`.
+6. Print next steps. The scripts are idempotent: rerunning refreshes cloudflared and re-adds the plugin.
+
+The scripts use `dsh` on PATH. A stock macOS app install does not put `dsh` on PATH, so `bootstrap.sh` also checks `/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh` and the user Applications path. On Linux it also checks `~/.local/bin/dsh` and `/usr/local/bin/dsh`. On Windows, install the DSH command so `dsh` is on PATH. To override, set `DSH_CLI` to the dsh executable path (or command name), and `DSH_PROFILE` or `DSH_HOME` for the profile. `DSH_DRY_RUN=1` prints the planned steps without downloading, installing, or changing the profile.
+
+For a dry run through the one-liners:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Kinsman4249/dsh-llm-pi-ai-headers/main/bootstrap.sh | DSH_DRY_RUN=1 sh
+```
+
+```powershell
+$env:DSH_DRY_RUN = '1'; irm https://raw.githubusercontent.com/Kinsman4249/dsh-llm-pi-ai-headers/main/bootstrap.ps1 | iex
+```
+
+After it finishes, restart DSH and hard-refresh the browser. The Cloudflare Access sign-in opens automatically on the first challenged request.
 
 ## Changes in this fork
 
@@ -17,11 +57,17 @@ Package name: `@Kinsman4249/dsh-llm-pi-ai-headers` (upstream package `dsh-llm-pi
 - README rewritten English-only in direct practical voice.
 - Added icon.svg and wired icon metadata and exports.
 - Fork features: Cloudflare Access tunnel provider (`omlx-tunnel`), request-headers listener that injects `CF_Authorization` and sets `Accept-Encoding: identity`, tunnel check card/button, and the Model Extensions note for built-in headers.
-- Release history and tags are in [CHANGELOG.md](CHANGELOG.md); upstream pin stays 0.6.0 and fork package version is 0.7.0.
+- Automatic Cloudflare Access (ZTNA) sign-in: error-driven cookie injection and interactive `cloudflared access login` for the configured override provider (derived from its `baseURL`) and challenge-learned providers; challenge detection (302 to `*.cloudflareaccess.com/cdn-cgi/access/`, `www-authenticate: Cloudflare-Access`, final URL at `cloudflareaccess.com/cdn-cgi/access/`); optional `cloudflareAccess` row (`enabled`, provider, tokenGlob, cookieName, loginUrl, cloudflaredPath); per-hostname login lock; no auto-retry; plain endpoints never authenticated.
+- Cordis service `llmPiAiHeadersCloudflare` (`ensureLogin({baseURL})`, `detectChallenge`, `ztnaFromBaseURL`, `cookieForHostname`) and loopback-only bridge route `POST /api/dsh-llm-pi-ai-headers/cloudflare-login`.
+- Cross-platform cloudflared resolution with verified auto-download fallback (pinned 2026.12.2, SHA-256 digests), plus portable one-command bootstrap scripts `bootstrap.sh` and `bootstrap.ps1`.
+- Optional pollmodels hook uses the Cordis service when present; pollmodels runs unchanged when this plugin is absent.
+- Release history and tags are in [CHANGELOG.md](CHANGELOG.md); upstream pin stays 0.6.0 and fork package version is 0.8.0 (current release v0.10.0).
 
 ## Pinning for cybersecurity
 
 This repo pins upstream fork [xsluck/dsh-llm-pi-ai-headers](https://github.com/xsluck/dsh-llm-pi-ai-headers) at upstream package version `0.6.0` for cybersecurity reasons. The automated tooling chain checks downloaded upstream code to prevent upstream attacks, and the local repo keeps the reviewed upstream version fixed. Local fork changes on top of the pinned upstream are listed under Changes in this fork.
+
+The bootstrap scripts and the plugin's cloudflared auto-download pin cloudflared `2026.12.2` and verify SHA-256 digests. Cloudflare publishes no release checksums file ([cloudflare/cloudflared issue #1617](https://github.com/cloudflare/cloudflared/issues/1617)), so the plugin author pins the digests; downloads use only official GitHub release assets over HTTPS. Before running code from a new npm, git, or downloaded version, including any auto-downloaded cloudflared binary, review the new code for malware per [AGENTS.md](AGENTS.md).
 
 ## DSH compatibility
 
@@ -29,7 +75,7 @@ Tested DeepSeek Harness versions and the release/branch to use for each:
 
 | DSH version | Release/branch to use | Verification notes |
 |---|---|---|
-| `0.4.0-rc.1` | `main`, release `v0.9.0` (fork package `0.7.0`; upstream pin `0.6.0`) | 30 upstream tests pass; live desktop Model Extensions and tunnel check verified |
+| `0.4.0-rc.1` | `main`, release `v0.10.0` (fork package `0.8.0`; upstream pin `0.6.0`) | DSH 0.4.0-rc.1 testing: macOS live verification plus unit tests; Windows/Linux live runs not yet verified |
 
 ## Features
 
@@ -39,6 +85,7 @@ Tested DeepSeek Harness versions and the release/branch to use for each:
 - Official config entry stays unchanged: it writes the official `llm-pi-ai.providers.<route>.headers` / `.retryPolicy` fields, so hand-written `settings.yaml` and UI edits are equivalent. The Models page and Settings page stay as official as before.
 - Automatic User-Agent restoration: the official adapter filters `user-agent` as a reserved attribution header (`requestHeaders()`). This plugin restores it in the lower pi-ai `transformHeaders` hook after all headers are merged, so it reaches the final request headers; other custom headers are sent as the official stack sends them.
 - Full official adapter capability: reasoning pass-back, SSE parsing, tool calls, context-window checks, and the rest behave exactly as they do without the plugin.
+- Automatic Cloudflare Access (ZTNA) sign-in: derived from the override provider's `baseURL` and observed challenges; see "Automatic Cloudflare Access sign-in". Plain endpoints are never authenticated.
 - Chinese and English UI.
 
 ## Standard install (recommended; upgrades don't need a rerun)
@@ -61,6 +108,9 @@ Replace `<profile>` with the target profile, restart DSH, and hard-refresh the b
 
 ```bash
 # Most common: install the GitHub repo directly
+dsh plugin --profile <profile> add github:Kinsman4249/dsh-llm-pi-ai-headers
+
+# You can also use the full git URL
 dsh plugin --profile <profile> add "git+https://github.com/Kinsman4249/dsh-llm-pi-ai-headers.git"
 
 # You can also pick a tag / branch / commit
@@ -172,6 +222,8 @@ The `DSH_HOME` environment variable can also set the data directory.
 6. To adjust retry behavior, change the mode and count in the "Retry policy" section below, check retryable error codes with the Chinese labels (or add custom codes), and adjust backoff parameters (default limited mode with 2 retries; one-click restore defaults).
 7. Save.
 
+Cloudflare Access tunnel providers need no token entry here: the plugin derives the hostname from each provider's `baseURL`, reads `~/.cloudflared/<hostname>-*-token`, and signs in automatically on a challenge. See "Automatic Cloudflare Access sign-in".
+
 Header merge order: official `attributionHeaders` (identity headers) -> `Authorization` -> `headers` (written by settings.yaml / UI and sent as the official stack sends them; `user-agent` is filtered there) -> this plugin's `transformHeaders` restores `user-agent` and injects the rotated key (final override). When the turn lands on the main key, the plugin doesn't rewrite the auth header; the official adapter reads the credential store by `apiKeyEnv`.
 
 ### Key round-robin (main key joins the pool automatically)
@@ -258,11 +310,16 @@ dsh-llm-pi-ai-headers/
 +-- icon.svg                # plugin icon
 +-- package.json            # standard dsh plugin package declaration
 +-- cordis.patch.yml        # inserts this plugin only; official adapter unchanged
++-- bootstrap.sh            # one-command macOS/Linux setup (portable cloudflared + plugin)
++-- bootstrap.ps1           # one-command Windows setup (portable cloudflared + plugin)
 +-- lib/
 |   +-- index.js            # package entry (reuses plugin/llm-pi-ai.mjs)
 |   +-- client.js           # frontend "Model Extensions" section (Settings sidebar)
 +-- plugin/
-|   +-- llm-pi-ai.mjs       # server injector + settings bridge (one file; old install copies it too)
+|   +-- llm-pi-ai.mjs       # server injector + settings bridge + ZTNA wiring (old install copies it too)
+|   +-- cloudflare-ztna.mjs # challenge detection, token cookie, login, cloudflared resolution (old install copies it too)
++-- test-rotation.mjs       # key-pool and request-header tests
++-- test-cloudflare-ztna.mjs # ZTNA challenge/cookie/asset tests
 +-- install.mjs             # old install script (kept for compatibility; new users don't use it)
 +-- uninstall.mjs           # old uninstall script
 +-- patches/                # old frontend patch snippets
@@ -274,18 +331,95 @@ MIT
 
 ## Cloudflare Access tunnel provider
 
-This fork adds a Cloudflare Access tunnel provider (`omlx-tunnel`) while keeping the official `llm-pi-ai` adapter. Configure a tunnel provider in the profile's `llm-pi-ai.providers` dictionary at your tunnel origin URL (for example `https://<tunnel-host>/v1`); the bundle adds the `llm-pi-ai/request-headers` listener. Keeping the provider in the dictionary lets both the official Models page and Model Extensions list it beside your other providers. On each tunnel request the listener reads the newest Access token file matching `cloudflareAccess.tokenGlob` and sends `Cookie: CF_Authorization=<jwt>` by default. The token is never stored in configuration, and a renewed token is picked up on the next request.
+This fork keeps the official `llm-pi-ai` adapter and adds Cloudflare Access support for providers in the profile's `llm-pi-ai.providers` dictionary. The optional `cloudflareAccess` row selects the override provider (default `omlx-tunnel`) and its overrides. Explicit fields win; omitted fields derive `hostname`, `loginUrl`, and `tokenGlob` from that provider's `baseURL`, falling back to the legacy `omlx-tunnel` defaults when that provider has no `baseURL`. Other providers become known ZTNA only after an observed challenge: their `tokenGlob` and `loginUrl` derive from the challenged hostname, while `cookieName` and `cloudflaredPath` come from config. Plain providers are never treated as ZTNA. Keeping the provider in the dictionary lets both the official Models page and Model Extensions list it beside your other providers. The `llm-pi-ai/request-headers` listener handles the request path.
 
-If the token is missing or expired, the request fails with a safe message asking for `cloudflared access login <loginUrl>`. The route's API key resolves through the provider's `apiKeyEnv` credential reference. Override `cloudflareAccess.provider`, `tokenGlob`, `cookieName`, and `loginUrl` for your own tunnel setup; the plugin ships defaults for one tunnel deployment, so set them to match yours.
+For the override provider, the plugin derives from `baseURL`:
 
-The listener also sets `Accept-Encoding: identity` on tunnel requests by default. DSH's Node fetch transport asks for gzip/deflate, and a tunnel + upstream SSE path can terminate with a tool-rich request when compression is negotiated; identity encoding lets the request complete. `acceptEncoding` can be overridden in the plugin row config.
+- hostname: `new URL(baseURL).hostname` (for example, `https://<hostname>/v1` uses `<hostname>`)
+- login URL: `https://<hostname>`
+- token glob: `~/.cloudflared/<hostname>-*-token` (on Windows: `%USERPROFILE%\.cloudflared\<hostname>-*-token`)
+
+When a known ZTNA provider has a valid Access token, the listener sends `Cookie: CF_Authorization=<jwt>` (or the configured `cookieName`) and sets `Accept-Encoding: identity` on that provider's requests. The token is never stored in configuration, and a renewed token is picked up on the next request. The route's API key resolves through the provider's `apiKeyEnv` credential reference.
+
+An optional `cloudflareAccess` config row overrides the derived values. `enabled` defaults to `true`; `false` disables ZTNA handling. `cookieName` defaults to `CF_Authorization`; `acceptEncoding` defaults to `identity`; `originUrl` is for the tunnel check.
+
+```yaml
+cloudflareAccess:
+  enabled: true
+  provider: <provider-route>
+  tokenGlob: "~/.cloudflared/<hostname>-*-token"
+  cookieName: CF_Authorization
+  loginUrl: https://<hostname>
+  cloudflaredPath: <path-to-cloudflared>
+```
+
+When the row is omitted, the plugin uses the default override provider `omlx-tunnel` and derives from its `baseURL`; if that provider has no `baseURL`, it falls back to the legacy `omlx-tunnel` defaults. Set the override values to match your tunnel when present.
+
+The listener sets `Accept-Encoding: identity` on tunnel requests by default. DSH's Node fetch transport asks for gzip/deflate, and a tunnel + upstream SSE path can terminate with a tool-rich request when compression is negotiated; identity encoding lets the request complete. `acceptEncoding` can be overridden in the plugin row config.
+
+## Automatic Cloudflare Access sign-in
+
+Cloudflare Access (ZTNA) sign-in is automatic and error-driven. It is derived from the override provider's `baseURL` and from observed challenges, so no provider name or endpoint is hardcoded, and plain OpenAI-compatible endpoints are never authenticated.
+
+### Login flow
+
+1. The optional `cloudflareAccess` row selects the override provider (default `omlx-tunnel`). Explicit fields win; omitted fields derive `hostname`, `loginUrl`, and `tokenGlob` from that provider's `baseURL`, falling back to legacy `omlx-tunnel` defaults when it has no `baseURL`. Other providers become known ZTNA only after an observed challenge: their `tokenGlob` and `loginUrl` derive from the challenged hostname, while `cookieName` and `cloudflaredPath` come from config. See "Cloudflare Access tunnel provider".
+2. When a known ZTNA provider has a valid Access token file, the plugin reads the newest matching file, checks the JWT `exp` claim, and injects `Cookie: CF_Authorization=<jwt>` (or `<cookieName>=<jwt>`) plus `Accept-Encoding: identity` on that provider's requests. The token lasts about 24 hours; a renewed token is picked up on the next request.
+3. A known ZTNA provider with a missing, expired, or invalid token gets an actionable error from `request-headers` and starts `cloudflared access login https://<hostname>` fire-and-forget. An unknown endpoint is learned from an observed challenge: the fetch wrapper inspects pi-ai responses in both redirect modes (a `302` `Location`, a `WWW-Authenticate` header, or a followed final URL at `cloudflareaccess.com/cdn-cgi/access/`), learns the provider and hostname, starts the login, and throws an actionable error. The failed request is not retried. One login runs per hostname at a time; repeated calls return `login-already-running` instead of opening duplicate browsers.
+4. cloudflared opens the browser; you sign in through your identity provider; Cloudflare returns the application token to cloudflared, which writes `~/.cloudflared/<hostname>-<kid>-token`. No token copying.
+5. After the sign-in finishes, the next request or refresh succeeds and injects the cookie. A brand-new ZTNA endpoint with no token file starts the sign-in on its first failed request.
+
+Challenge markers (all Cloudflare-specific; plain endpoints never emit them):
+
+- A `302` `Location` to `*.cloudflareaccess.com/cdn-cgi/access/` (for example `https://<team>.cloudflareaccess.com/cdn-cgi/access/login/<hostname>`).
+- A `WWW-Authenticate` header starting with `Cloudflare-Access`.
+- A final response URL at `cloudflareaccess.com/cdn-cgi/access/`.
+
+Why a cookie and not OAuth Bearer: `Cookie: CF_Authorization` rides in a separate header from the provider's `Authorization: Bearer <key>`, so the edge cookie and origin API key coexist. The app's resource metadata lists only `cloudflared`; RFC 9728 OAuth is not implemented.
+
+### Cordis service, bridge route, and pollmodels
+
+- The plugin registers the optional Cordis service `llmPiAiHeadersCloudflare` with `ensureLogin({ baseURL })`, `detectChallenge`, `ztnaFromBaseURL`, and `cookieForHostname`. `ensureLogin` starts or joins the per-hostname login and returns promptly with `{ok, code, message}` (`login-started` or `login-already-running` on success). In-process plugins can use it to trigger the same sign-in.
+- The loopback-only bridge route `POST /api/dsh-llm-pi-ai-headers/cloudflare-login` accepts JSON `{ "baseURL": "https://<hostname>/v1" }`; omit `baseURL` to use the configured `loginUrl`. Success returns HTTP 200 `{ok:true, value:{ok:true, code:"login-started"|"login-already-running", message}}`; failures return HTTP 200 `{ok:false, code, message}`. Malformed JSON is HTTP 400, non-loopback 403, and non-POST 405. It does not wait for the user to finish signing in, and it never exposes token values.
+- pollmodels has an optional hook: when its provider fetch gets a Cloudflare Access challenge, it looks up the `llmPiAiHeadersCloudflare` service and calls `ensureLogin` for that endpoint. If this plugin is absent, pollmodels behaves exactly as before. There is no hard dependency.
+
+### Models page limitation
+
+The built-in Models page probe (`@deepseek-ai/dsh-client-ui-settings-models`) lives inside `app.asar` and cannot be patched through the bundle flow. It has no Cloudflare handling of its own, so its probe relies on the plugin's injected cookie already being valid. The automatic sign-in popup is driven by the plugin's own LLM request path and the optional pollmodels hook. The plugin does not patch `app.asar`.
+
+### cloudflared resolution and auto-download
+
+The plugin first searches installed cloudflared binaries: macOS app bundle, `/opt/homebrew`, `/usr/local`, `/usr/bin`, and `~/.local/bin/cloudflared`; Linux `/usr/local`, `/usr/bin`, `/snap`, and `~/.local/bin/cloudflared`; Windows `%USERPROFILE%\.local\bin\cloudflared.exe` and Program Files paths; plus PATH or `where`. If none is found, it downloads the pinned `2026.12.2` release from the official Cloudflare GitHub releases (`https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/<asset>`), verifies SHA-256 against the digest pinned below, aborts on a mismatch, and caches the verified binary in `~/.dsh/cache/cloudflared/2026.12.2/` with a `.verified` marker. The bootstrap scripts install portable cloudflared under `~/.local/bin`; the runtime auto-download remains a fallback if cloudflared is missing later.
+
+Cloudflare publishes no release checksums file ([cloudflare/cloudflared issue #1617](https://github.com/cloudflare/cloudflared/issues/1617)), so the plugin author pins the SHA-256 digest for each asset. Download only the raw binaries or the darwin `.tgz`; never the `.deb`, `.rpm`, or `.msi` installers.
+
+| Platform / arch | Asset | SHA-256 |
+|---|---|---|
+| darwin arm64 | `cloudflared-darwin-arm64.tgz` | `9a01239dc2fbdb1af4b7ea7230db612069ae2e6a2ca4466ee70e18b04b7156e3` |
+| darwin amd64 | `cloudflared-darwin-amd64.tgz` | `f64432dc7b116f78f70853900cc2bb2fd8bc2d9b38acd704b23dcdce2cacfa97` |
+| linux amd64 | `cloudflared-linux-amd64` | `758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2` |
+| linux arm64 | `cloudflared-linux-arm64` | `4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947` |
+| linux arm | `cloudflared-linux-arm` | `e175a36a85d351d0eb2078bd1f7b7b1ce65330644ab85ce30849244f4eb60010` |
+| linux 386 | `cloudflared-linux-386` | `ebd67ce26bd6853563b4c1d54ab08f9a48dae125a5de07fd3274c9e1dccc85a2` |
+| windows amd64 | `cloudflared-windows-amd64.exe` | `6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264` |
+| windows 386 | `cloudflared-windows-386.exe` | `017709a6d7e6bebb1e6691a0e856002a78ba1431531a31495ce85a04c69305b1` |
+
+### Security and malware review
+
+- No token or API key belongs in package files. The bridge routes are loopback-only and never expose token values.
+- Before running code from a new npm, git, or other downloaded version, check the code for malware: review newly added code for unexpected network calls, credential logging, or process execution. Apply the same review before first running any auto-downloaded cloudflared binary. The pinned SHA-256 check aborts on a mismatch before install.
+- The bootstrap scripts download only from the official Cloudflare GitHub releases, verify the pinned SHA-256, install only under your home directory, and need no admin rights or system-wide changes.
+
+### Verification status
+
+Verified on macOS with DSH 0.4.0-rc.1 and covered by unit tests; Windows and Linux live runs have not been verified yet.
 
 ## Cloudflare tunnel check
 
 Model Extensions now shows a "Cloudflare tunnel check" card listing the active settings: enabled flag, provider route, tunnel origin (the provider's `baseURL`), token file, cookie header, Accept-Encoding, login URL, and origin probe. The **Check Cloudflare tunnel** button calls a loopback-only bridge route and reports:
 
-- whether cloudflared is installed (`/Applications/Cloudflared.app`, local bin, Homebrew paths, or PATH), plus its version when available;
-- whether launch agent `com.cloudflare.cloudflared` is running;
+- whether cloudflared is installed (macOS app bundle, user-local bin, Homebrew/system paths, or PATH; equivalent standard paths on Linux and Windows), plus its version when available;
+- whether the macOS launch agent `com.cloudflare.cloudflared` is running (macOS only; skipped elsewhere);
 - the tunnel HA connection count from `127.0.0.1:20241-20245`;
 - whether the newest Access token file is valid or expired;
 - whether the local origin probe answers HTTP 200 or 401.

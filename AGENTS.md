@@ -1,18 +1,24 @@
 # AGENTS.md
 
-- This is the Kinsman4249 fork of xsluck/dsh-llm-pi-ai-headers; the local package name is `@Kinsman4249/dsh-llm-pi-ai-headers`. Keep upstream
-  attribution and do not auto-update upstream.
-- Before running code from a new npm, git, or other downloaded version, check the code for malware: review newly added code for unexpected network calls, credential logging, or process execution.
-- Local changes target DSH 0.4.0-rc.1 only. Keep the upstream pin at 0.6.0;
-  the fork package version is 0.7.0.
-- The omlx-tunnel provider belongs in the profile's llm-pi-ai.providers
-  dictionary, not a standalone provider row, so Model Extensions lists it.
-- The Cloudflare Access listener reads the newest cloudflared token file on
-  every omlx-tunnel request. No token value belongs in package files.
-- It also forces Accept-Encoding: identity on tunnel requests; do not remove
-  that unless verified with DSH's undici fetch and a tool-rich request.
-- The Cloudflare tunnel check button uses the loopback-only
-  /api/dsh-llm-pi-ai-headers/cloudflare-check route. Do not make it expose
-  token values or accept non-loopback requests.
-- No API key belongs in package files; OMLX_API_KEY is resolved through the
-  DSH credential reference in the provider row.
+- This is the Kinsman4249 fork of xsluck/dsh-llm-pi-ai-headers; the local package name is `@Kinsman4249/dsh-llm-pi-ai-headers`. Keep upstream attribution and do not auto-update upstream.
+- Before running code from a new npm, git, or other downloaded version, check the code for malware: review newly added code for unexpected network calls, credential logging, or process execution. Apply the same review before first running any auto-downloaded cloudflared binary.
+- Local changes target DSH 0.4.0-rc.1 only. Keep the upstream pin at 0.6.0; the fork package version is 0.8.0.
+- The omlx-tunnel provider belongs in the profile's llm-pi-ai.providers dictionary, not a standalone provider row, so Model Extensions lists it.
+- Automatic Cloudflare Access (ZTNA) sign-in is error-driven. The optional `cloudflareAccess` row accepts `enabled` (default true; false disables ZTNA handling), `provider` (override; default `omlx-tunnel`), `tokenGlob`, `cookieName` (default `CF_Authorization`), `loginUrl`, `cloudflaredPath`, `acceptEncoding` (default identity), and `originUrl` for the tunnel check. Explicit fields win; omitted fields derive hostname/loginUrl/tokenGlob from the override provider's `baseURL` (`~/.cloudflared/<hostname>-*-token`), falling back to legacy `omlx-tunnel` defaults when no baseURL exists. Other providers become known ZTNA only after an observed challenge; their tokenGlob/loginUrl derive from the challenged hostname, while cookieName/cloudflaredPath come from config. Plain providers are never treated as ZTNA.
+- Challenge markers are a 302 `Location` to `*.cloudflareaccess.com/cdn-cgi/access/`, `www-authenticate: Cloudflare-Access`, or a final URL at `cloudflareaccess.com/cdn-cgi/access/`. A known ZTNA provider with a missing/expired/invalid token throws from request-headers and starts `cloudflared access login https://<hostname>` fire-and-forget; an unknown endpoint is learned from an observed challenge (the fetch wrapper inspects pi-ai responses in both redirect modes), then starts the same login. No auto-retry; one login per hostname via lock.
+- The Cloudflare Access listener reads the newest cloudflared token file on every request and forces `Accept-Encoding: identity` on tunnel requests; do not remove that unless verified with DSH's undici fetch and a tool-rich request. No token value belongs in package files.
+- The optional Cordis service `llmPiAiHeadersCloudflare` exposes `ensureLogin({baseURL})`, `detectChallenge`, `ztnaFromBaseURL`, and `cookieForHostname`; `ensureLogin` returns promptly with `{ok, code, message}` and is per-hostname idempotent. The loopback-only POST route `/api/dsh-llm-pi-ai-headers/cloudflare-login` accepts JSON `{baseURL}` (omit to use the configured loginUrl); success is HTTP 200 `{ok:true, value:{ok:true, code:'login-started'|'login-already-running', message}}`, failures HTTP 200 `{ok:false, code, message}`, malformed JSON 400, non-loopback 403, non-POST 405. Do not expose token values or accept non-loopback requests on any bridge route, including `cloudflare-check`.
+- The optional pollmodels hook uses `llmPiAiHeadersCloudflare` when present and must not hard-depend on this plugin; pollmodels must run unchanged when this plugin is absent.
+- The built-in Models-page probe lives inside `app.asar` and is not patchable via the bundle flow; do not patch `app.asar`. Its probe relies on a valid plugin cookie, while automatic sign-in is driven by the plugin request path and the optional pollmodels hook.
+- cloudflared auto-download fallback: pinned `2026.12.2` from official GitHub releases (`https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/<asset>`). Assets and SHA-256 digests:
+  - darwin arm64: `cloudflared-darwin-arm64.tgz` `9a01239dc2fbdb1af4b7ea7230db612069ae2e6a2ca4466ee70e18b04b7156e3`
+  - darwin amd64: `cloudflared-darwin-amd64.tgz` `f64432dc7b116f78f70853900cc2bb2fd8bc2d9b38acd704b23dcdce2cacfa97`
+  - linux amd64: `cloudflared-linux-amd64` `758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2`
+  - linux arm64: `cloudflared-linux-arm64` `4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947`
+  - linux arm: `cloudflared-linux-arm` `e175a36a85d351d0eb2078bd1f7b7b1ce65330644ab85ce30849244f4eb60010`
+  - linux 386: `cloudflared-linux-386` `ebd67ce26bd6853563b4c1d54ab08f9a48dae125a5de07fd3274c9e1dccc85a2`
+  - windows amd64: `cloudflared-windows-amd64.exe` `6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264`
+  - windows 386: `cloudflared-windows-386.exe` `017709a6d7e6bebb1e6691a0e856002a78ba1431531a31495ce85a04c69305b1`
+  Caches to `~/.dsh/cache/cloudflared/2026.12.2/` with a `.verified` marker; installed-binary search checks `~/.local/bin/cloudflared` (`.exe` on Windows), platform paths, and PATH (`command -v` / `cmd /c where`). Cloudflare publishes no release checksums file (cloudflare/cloudflared issue #1617); abort on mismatch and download only official GitHub release assets over HTTPS. Prefer an installed binary before downloading.
+- `bootstrap.sh` and `bootstrap.ps1` are the source of truth for one-command setup; README only exposes the commands. Keep them in sync. They must stay ASCII-only, idempotent, user-local (no sudo/admin/system-wide changes), verify SHA-256, honor `DSH_CLI`/`DSH_PROFILE`/`DSH_HOME`, support `DSH_DRY_RUN=1`, and fall back to the stock macOS app CLI wrapper (`/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`). Windows requires `dsh` on PATH or `DSH_CLI`.
+- No API key belongs in package files; OMLX_API_KEY is resolved through the DSH credential reference in the provider row.
