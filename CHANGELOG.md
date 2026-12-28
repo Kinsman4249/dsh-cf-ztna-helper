@@ -4,6 +4,12 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-27
+
+### Changed
+
+- Updated LICENSE copyright holder and package.json author to Kinsman4249/Ethan Antonio while preserving upstream attribution.
+
 ## [0.9.3] - 2026-12-27
 
 ### Changed
