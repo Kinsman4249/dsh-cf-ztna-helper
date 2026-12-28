@@ -4,6 +4,18 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-28
+
+### Added
+
+- Added automatic Cloudflare Access (ZTNA) sign-in for LLM requests: cookie injection derived from each provider `baseURL`, challenge detection in the LLM request path (302 `Location`, `www-authenticate`, final URL), per-hostname fire-and-forget `cloudflared access login` with a lock, optional `cloudflareAccess` override, loopback-only `POST /api/dsh-llm-pi-ai-headers/cloudflare-login` route, and Cordis service `llmPiAiHeadersCloudflare` (`ensureLogin`, `detectChallenge`, `ztnaFromBaseURL`, `cookieForHostname`).
+- Added cross-platform cloudflared resolution and verified auto-download fallback pinned to cloudflared 2026.12.2 with SHA-256 digests, plus one-command `bootstrap.sh` and `bootstrap.ps1` scripts that install portable cloudflared and add the plugin to the current DSH profile.
+- Added the optional pollmodels hook through `llmPiAiHeadersCloudflare`; pollmodels runs unchanged when this plugin is absent.
+
+### Changed
+
+- Updated README.md and AGENTS.md for ZTNA setup, bootstrap, pinned hashes, Models-page limitation, and DSH 0.4.0-rc.1 compatibility; fork package version is 0.8.0 while the upstream pin stays 0.6.0.
+
 ## [0.9.5] - 2026-12-27
 
 ## [0.9.4] - 2026-12-27
