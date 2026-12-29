@@ -25,7 +25,7 @@
 set -eu
 
 CLOUDFLARED_VERSION='2026.12.2'
-PLUGIN_SPEC='github:Kinsman4249/dsh-llm-pi-ai-headers'
+PLUGIN_SPEC='github:Kinsman4249/dsh-cf-ztna-helper'
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }

@@ -13,7 +13,7 @@
 # It is the source of truth for the bootstrap; README only exposes the one command.
 #
 # Dry run (prints planned steps, changes nothing):
-#   $env:DSH_DRY_RUN = '1'; irm https://raw.githubusercontent.com/Kinsman4249/dsh-llm-pi-ai-headers/main/bootstrap.ps1 | iex
+#   $env:DSH_DRY_RUN = '1'; irm https://raw.githubusercontent.com/Kinsman4249/dsh-cf-ztna-helper/main/bootstrap.ps1 | iex
 #   powershell -ExecutionPolicy Bypass -File .\bootstrap.ps1 -DryRun
 #
 # Environment overrides:
@@ -36,7 +36,7 @@ param(
   $ProgressPreference = 'SilentlyContinue'
 
   $CloudflaredVersion = '2026.12.2'
-  $PluginSpec = 'github:Kinsman4249/dsh-llm-pi-ai-headers'
+  $PluginSpec = 'github:Kinsman4249/dsh-cf-ztna-helper'
 
   function Write-Step([string]$Message) {
     Write-Host $Message

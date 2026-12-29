@@ -4,7 +4,7 @@ Connect DeepSeek Harness to Cloudflare Access protected `/v1/` endpoints without
 
 Cloudflare ZTNA Helper (`@Kinsman4249/dsh-cf-ztna-helper`) detects Cloudflare Access challenges, injects `CF_Authorization`, opens the cloudflared browser sign-in automatically, and refreshes tokens in the background. It also handles model discovery, custom request headers, key rotation, and per-provider retry policy while keeping the official `llm-pi-ai` adapter intact.
 
-Repository: [Kinsman4249/dsh-llm-pi-ai-headers](https://github.com/Kinsman4249/dsh-llm-pi-ai-headers). Package: `@Kinsman4249/dsh-cf-ztna-helper`.
+Repository: [Kinsman4249/dsh-cf-ztna-helper](https://github.com/Kinsman4249/dsh-cf-ztna-helper). Package: `@Kinsman4249/dsh-cf-ztna-helper`.
 
 ## Connect in three steps
 
@@ -32,13 +32,13 @@ Install the portable cloudflared binary and add this plugin to the current DeepS
 macOS / Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Kinsman4249/dsh-llm-pi-ai-headers/main/bootstrap.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Kinsman4249/dsh-cf-ztna-helper/main/bootstrap.sh | sh
 ```
 
 Windows PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/Kinsman4249/dsh-llm-pi-ai-headers/main/bootstrap.ps1 | iex
+irm https://raw.githubusercontent.com/Kinsman4249/dsh-cf-ztna-helper/main/bootstrap.ps1 | iex
 ```
 
 The bootstrap scripts are the source of truth. Both scripts:
@@ -47,7 +47,7 @@ The bootstrap scripts are the source of truth. Both scripts:
 2. Download over HTTPS and verify the pinned SHA-256 digest. Cloudflare publishes no release checksums file, so the plugin author pins each asset digest. A mismatch aborts before install.
 3. Install cloudflared under your home directory: `~/.local/bin/cloudflared` on macOS/Linux, `%USERPROFILE%\.local\bin\cloudflared.exe` on Windows. No sudo, no admin rights, no system-wide changes.
 4. Find the current DSH profile. `DSH_PROFILE` wins; otherwise `desktop` if present, else `web`. `DSH_HOME` defaults to `~/.dsh` (`%USERPROFILE%\.dsh` on Windows).
-5. Add the plugin with `dsh plugin --profile PROFILE add github:Kinsman4249/dsh-llm-pi-ai-headers`.
+5. Add the plugin with `dsh plugin --profile PROFILE add github:Kinsman4249/dsh-cf-ztna-helper`.
 6. Print next steps. Rerunning is idempotent: it refreshes cloudflared and re-adds the plugin.
 
 The scripts use `dsh` on PATH. A stock macOS app install does not put `dsh` on PATH, so `bootstrap.sh` also checks `/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh` and the user Applications path. On Linux it also checks `~/.local/bin/dsh` and `/usr/local/bin/dsh`. On Windows, install the DSH command so `dsh` is on PATH. Override with `DSH_CLI`, `DSH_PROFILE`, or `DSH_HOME`. `DSH_DRY_RUN=1` prints planned steps without downloading, installing, or changing the profile.
@@ -55,16 +55,16 @@ The scripts use `dsh` on PATH. A stock macOS app install does not put `dsh` on P
 For a dry run:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Kinsman4249/dsh-llm-pi-ai-headers/main/bootstrap.sh | DSH_DRY_RUN=1 sh
+curl -fsSL https://raw.githubusercontent.com/Kinsman4249/dsh-cf-ztna-helper/main/bootstrap.sh | DSH_DRY_RUN=1 sh
 ```
 
 ```powershell
-$env:DSH_DRY_RUN = '1'; irm https://raw.githubusercontent.com/Kinsman4249/dsh-llm-pi-ai-headers/main/bootstrap.ps1 | iex
+$env:DSH_DRY_RUN = '1'; irm https://raw.githubusercontent.com/Kinsman4249/dsh-cf-ztna-helper/main/bootstrap.ps1 | iex
 ```
 
 ### Windows self-extracting installer
 
-[GitHub Releases](https://github.com/Kinsman4249/dsh-llm-pi-ai-headers/releases) also include Windows self-extracting installers for x64 and x86 (`dsh-cf-ztna-helper-windows-x64-setup.exe` and `dsh-cf-ztna-helper-windows-x86-setup.exe`). They:
+[GitHub Releases](https://github.com/Kinsman4249/dsh-cf-ztna-helper/releases) also include Windows self-extracting installers for x64 and x86 (`dsh-cf-ztna-helper-windows-x64-setup.exe` and `dsh-cf-ztna-helper-windows-x86-setup.exe`). They:
 
 - Run as the current user without admin rights. Launching the installer as administrator is optional if you want an elevated run.
 - Look for an existing DeepSeek Harness installation and cloudflared first.
@@ -116,21 +116,21 @@ Replace `PROFILE` with the target profile, restart DSH, and hard-refresh the bro
 ### Install from Git
 
 ```bash
-dsh plugin --profile PROFILE add github:Kinsman4249/dsh-llm-pi-ai-headers
+dsh plugin --profile PROFILE add github:Kinsman4249/dsh-cf-ztna-helper
 ```
 
 You can also use the full Git URL or pick a tag, branch, or commit:
 
 ```bash
-dsh plugin --profile PROFILE add "git+https://github.com/Kinsman4249/dsh-llm-pi-ai-headers.git"
-dsh plugin --profile PROFILE add "github:Kinsman4249/dsh-llm-pi-ai-headers#TAG_OR_BRANCH"
-dsh plugin --profile PROFILE add "git+https://github.com/Kinsman4249/dsh-llm-pi-ai-headers.git#main"
+dsh plugin --profile PROFILE add "git+https://github.com/Kinsman4249/dsh-cf-ztna-helper.git"
+dsh plugin --profile PROFILE add "github:Kinsman4249/dsh-cf-ztna-helper#TAG_OR_BRANCH"
+dsh plugin --profile PROFILE add "git+https://github.com/Kinsman4249/dsh-cf-ztna-helper.git#main"
 ```
 
 ### Install from a local clone
 
 ```bash
-git clone https://github.com/Kinsman4249/dsh-llm-pi-ai-headers.git PATH_TO_REPO
+git clone https://github.com/Kinsman4249/dsh-cf-ztna-helper.git PATH_TO_REPO
 cd PATH_TO_REPO
 dsh plugin --profile PROFILE add "file:."
 ```

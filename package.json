@@ -56,11 +56,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/Kinsman4249/dsh-llm-pi-ai-headers.git"
+    "url": "https://github.com/Kinsman4249/dsh-cf-ztna-helper.git"
   },
-  "homepage": "https://github.com/Kinsman4249/dsh-llm-pi-ai-headers#readme",
+  "homepage": "https://github.com/Kinsman4249/dsh-cf-ztna-helper#readme",
   "bugs": {
-    "url": "https://github.com/Kinsman4249/dsh-llm-pi-ai-headers/issues"
+    "url": "https://github.com/Kinsman4249/dsh-cf-ztna-helper/issues"
   },
   "icon": "./icon.svg",
   "engines": {
