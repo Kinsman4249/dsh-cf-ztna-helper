@@ -4,6 +4,16 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-29
+
+### Added
+
+- `userInitiated` signaling to `llmPiAiHeadersCloudflare.ensureLogin` and pollmodels explicit refresh; `authPrompt` in bridge describe, the loopback `cloudflare-prompt-dismiss` route, and the Model Extensions notice card.
+
+### Changed
+
+- Gate Cloudflare Access sign-in so explicit user inference and explicit model refresh still open cloudflared directly, while background startup, scheduled pollmodels polls, auxiliary model requests, and discovery fallbacks prompt in an idle DSH session or show a Model Extensions notice and open the browser only after confirmation.
+
 ## [0.12.1] - 2026-12-29
 
 ## [0.12.0] - 2026-12-28
