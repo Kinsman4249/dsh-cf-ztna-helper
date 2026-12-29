@@ -4,6 +4,26 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-28
+
+### Added
+
+- Added Windows self-extracting installers for x64 and x86 built by a new `windows-installer` release workflow job, installing per-user under `%LOCALAPPDATA%\Programs\dsh-cf-ztna-helper`, detecting existing DeepSeek Harness and cloudflared, and registering the plugin.
+- Added first-ZTNA onboarding: when no providers are configured, Model Extensions shows a guided card that checks a Cloudflare Access protected `/v1/` base URL through the loopback-only `/api/dsh-cf-ztna-helper/cloudflare-onboarding` route, probes the derived `/models` endpoint, starts browser sign-in, and guides provider setup.
+- Added `locale/en.json` plugin metadata with the title `Cloudflare ZTNA Helper` and a matching package description.
+- Added `test-regression.mjs` covering Windows installer scripts and pins, telemetry docs, icon composition, onboarding client wiring, and package test wiring, and kept it in `npm test`.
+- Refreshed `icon.svg` to combine an orange Cloudflare cloud and a black DeepSeek whale with a split-color shield-arrow overlay.
+
+### Changed
+
+- Updated README with a three-step connection flow, Windows self-extracting installer instructions, first-ZTNA onboarding, pinned components, telemetry and privacy notes, and moved attribution to `Third-party attribution`.
+- Updated AGENTS.md with upstream malware and telemetry review rules, DeepSeek Harness and cloudflared pins, Windows installer details, onboarding, and regression test notes.
+- Updated package and GitHub metadata to drop `fork` wording while keeping attribution in the README.
+
+### Fixed
+
+- Fixed Windows runtime issues: added AppData cloudflared candidates to `findCloudflared`, fixed the `$asset:` interpolation bug in `bootstrap.ps1`, and renamed `$isWindows` to `$onWindows` so PowerShell 7 accepts it.
+
 ## [0.11.0] - 2026-12-28
 
 ### Added

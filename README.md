@@ -282,7 +282,7 @@ Tested DeepSeek Harness versions and the release or branch to use:
 
 | DSH version | Release or branch | Verification notes |
 |---|---|---|
-| `0.4.0-rc.1` | `main`, release `v0.11.0` (package `0.8.0`; upstream pin `0.6.0`) | DSH 0.4.0-rc.1 testing: macOS live verification plus unit tests; Windows/Linux live runs not yet verified |
+| `0.4.0-rc.1` | `main`, release `v0.12.0` (package `0.12.0`; upstream pin `0.6.0`) | DSH 0.4.0-rc.1 testing: macOS live verification plus unit tests; Windows/Linux live runs not yet verified |
 
 ## Troubleshooting
 
