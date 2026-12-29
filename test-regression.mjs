@@ -121,6 +121,21 @@ test('client empty state renders the first-ZTNA onboarding flow', () => {
   assert.match(client, /h\(FirstZtnaOnboarding, \{ isZh \}\)/)
 })
 
+test('client renders the background Cloudflare sign-in notice and wires explicit start/dismiss', () => {
+  const client = read('./lib/client.js')
+  assert.match(client, /function AuthPromptCard/)
+  assert.match(client, /Cloudflare Access sign-in needed/)
+  assert.match(client, /Start Cloudflare Access sign-in/)
+  assert.match(client, /\/cloudflare-prompt-dismiss/)
+  assert.match(client, /authPrompt/)
+  assert.match(client, /h\(AuthPromptCard, \{/)
+  const plugin = read('./plugin/llm-pi-ai.mjs')
+  assert.match(plugin, /function ensureCloudflareSignIn/)
+  assert.match(plugin, /login-confirmation-required/)
+  assert.match(plugin, /\/cloudflare-prompt-dismiss/)
+  assert.match(plugin, /authPrompt: authPromptSnapshot\(\)/)
+})
+
 test('package test script runs the regression suite and includes Windows files', () => {
   const pkg = JSON.parse(read('./package.json'))
   assert.match(pkg.scripts.test, /node test-regression\.mjs/)

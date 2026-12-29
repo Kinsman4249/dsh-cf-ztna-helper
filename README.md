@@ -185,11 +185,12 @@ For the override provider, the plugin derives:
 ### Automatic sign-in flow
 
 1. When a known ZTNA provider has a valid Access token file, the plugin reads the newest matching file, checks the JWT `exp` claim, and injects `Cookie: CF_Authorization=JWT` (or `COOKIE_NAME=JWT`) plus `Accept-Encoding: identity`. A renewed token is picked up on the next request.
-2. A known ZTNA provider with a missing, expired, or invalid token gets an actionable error and starts `cloudflared access login https://HOSTNAME` fire-and-forget.
-3. An unknown endpoint is learned from an observed challenge: the fetch wrapper inspects pi-ai responses in both redirect modes, learns the provider and hostname, starts the login, and throws an actionable error. The failed request is not retried.
-4. One login runs per hostname at a time. Repeated calls return `login-already-running` instead of opening duplicate browsers.
-5. cloudflared opens the browser. You sign in through your identity provider. Cloudflare returns the application token to cloudflared, which writes `~/.cloudflared/HOSTNAME-KID-token`. No token copying.
-6. After sign-in finishes, the next request or refresh succeeds and injects the cookie.
+2. A known ZTNA provider with a missing, expired, or invalid token gets an actionable error. Explicit user inference or an explicit model refresh starts `cloudflared access login https://HOSTNAME` fire-and-forget.
+3. Background triggers (DSH startup, scheduled pollmodels polls, inherited catalog discovery, and auxiliary model requests such as session titles or compaction) do not open a browser window by themselves. They show a DSH question card in an idle root session when available; otherwise they record a notice in the Model Extensions Cloudflare card. The browser opens only after the user confirms, and a declined prompt is not repeated for 15 minutes.
+4. An unknown endpoint is learned from an observed challenge: the fetch wrapper inspects pi-ai responses in both redirect modes, learns the provider and hostname, and throws an actionable error. Ordinary user inference starts the login directly; auxiliary requests use the confirmation prompt. The failed request is not retried.
+5. One login runs per hostname at a time. Repeated calls return `login-already-running` instead of opening duplicate browsers. Pending prompts also coalesce per hostname.
+6. cloudflared opens the browser. You sign in through your identity provider. Cloudflare returns the application token to cloudflared, which writes `~/.cloudflared/HOSTNAME-KID-token`. No token copying.
+7. After sign-in finishes, the next request or refresh succeeds and injects the cookie.
 
 Challenge markers are Cloudflare-specific:
 
@@ -204,7 +205,7 @@ Why a cookie and not OAuth Bearer: `Cookie: CF_Authorization` rides separately f
 The built-in Models page probe lives inside `app.asar` and cannot be patched through the bundle flow. The plugin does not patch `app.asar`. Instead, it wraps the server-side `ctx.llm.discoverModels` method for the `llm-pi-ai` namespace:
 
 - A known ZTNA endpoint gets the newest Access cookie and `Accept-Encoding: identity`, then its JSON model listing is parsed normally.
-- A missing, expired, or invalid token starts browser sign-in and returns an actionable error naming the hostname, sign-in state, and manual login command instead of `did not answer with JSON`.
+- A missing, expired, or invalid token returns an actionable error naming the hostname, sign-in state, and manual login command instead of `did not answer with JSON`. Fetch available models is an explicit model refresh, so it starts browser sign-in directly.
 - When cloudflared was auto-downloaded, the error names the downloaded binary path and the manual command uses that path.
 - An unknown endpoint that answers with a Cloudflare Access challenge is learned and gets the same sign-in flow; the next fetch uses the cookie.
 - A non-JSON HTML reply reports HTTP status and content type with the Access sign-in hint.
@@ -225,9 +226,9 @@ The loopback-only bridge route `POST /api/dsh-cf-ztna-helper/cloudflare-onboardi
 
 ### Cordis service, bridge route, and pollmodels
 
-- The plugin registers the optional Cordis service `llmPiAiHeadersCloudflare` with `ensureLogin({ baseURL })`, `detectChallenge`, `ztnaFromBaseURL`, and `cookieForHostname`. `ensureLogin` starts or joins the per-hostname login and returns promptly with `{ ok, code, message }`, plus optional `binary`, `binarySource`, and `browserNote` details. In-process plugins can use it to trigger the same sign-in.
-- The loopback-only bridge route `POST /api/dsh-cf-ztna-helper/cloudflare-login` accepts JSON `{ "baseURL": "https://HOSTNAME/v1" }`; omit `baseURL` to use the configured login URL. Success returns HTTP 200 `{ ok: true, value: { ok: true, code: "login-started" | "login-already-running", message } }`; failures return HTTP 200 `{ ok: false, code, message }`. Malformed JSON is HTTP 400, non-loopback 403, and non-POST 405. It does not wait for sign-in to finish and never exposes token values.
-- pollmodels has an optional hook: when its provider fetch gets a Cloudflare Access challenge, it looks up `llmPiAiHeadersCloudflare` and calls `ensureLogin` for that endpoint. If this plugin is absent, pollmodels behaves exactly as before. There is no hard dependency.
+- The plugin registers the optional Cordis service `llmPiAiHeadersCloudflare` with `ensureLogin({ baseURL, userInitiated? })`, `detectChallenge`, `ztnaFromBaseURL`, and `cookieForHostname`. `ensureLogin` returns promptly with `{ ok, code, message }`, plus optional `binary`, `binarySource`, and `browserNote` details. Passing `userInitiated: true` starts or joins the per-hostname login directly; omitting it prompts instead of opening a browser window.
+- The loopback-only bridge route `POST /api/dsh-cf-ztna-helper/cloudflare-login` accepts JSON `{ "baseURL": "https://HOSTNAME/v1" }`; omit `baseURL` to use the configured login URL. It is a user-initiated action, so success returns HTTP 200 `{ ok: true, value: { ok: true, code: "login-started" | "login-already-running", message } }`; failures return HTTP 200 `{ ok: false, code, message }`. Malformed JSON is HTTP 400, non-loopback 403, and non-POST 405. It does not wait for sign-in to finish and never exposes token values. The bridge `describe` response also carries `authPrompt` (hostname, loginUrl, message, manualCommand, createdAt, state) for the Model Extensions notice; the loopback-only `POST /api/dsh-cf-ztna-helper/cloudflare-prompt-dismiss` accepts JSON `{ "hostname": "HOSTNAME" }` to clear it.
+- pollmodels has an optional hook: when its provider fetch gets a Cloudflare Access challenge, it looks up `llmPiAiHeadersCloudflare` and calls `ensureLogin` for that endpoint. Scheduled and mount polls omit `userInitiated`, so they prompt; the model menu Refresh models button and `/pollmodels refresh` pass `userInitiated: true`, so they start sign-in directly. If this plugin is absent, pollmodels behaves exactly as before. There is no hard dependency.
 
 ## Model Extensions
 

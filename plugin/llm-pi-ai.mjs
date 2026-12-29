@@ -27,6 +27,7 @@ import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import {
   cachedCloudflaredPath,
+  cloudflareLoginRunning,
   cloudflaredServiceStatus,
   cookieForHostname,
   decodeJwtPayload,
@@ -509,13 +510,289 @@ function learnZtnaTarget({ provider, challenge, baseURL, section, config }) {
   return entry
 }
 
-function cloudflareSignInRequired(hostname, loginUrl, reason) {
+function cloudflareSignInRequired(hostname, loginUrl, reason, mode = 'started') {
   const detail = typeof reason === 'string' && reason.length > 0 ? ` (${reason})` : ''
+  if (mode === 'prompted') {
+    return new Error(
+      `Cloudflare Access sign-in required for "${hostname}"${detail}. ` +
+      `A sign-in confirmation prompt or Model Extensions notice was requested in DSH; confirm it to open a browser window, ` +
+      `or start sign-in from Model Extensions. If no prompt is visible, run: cloudflared access login ${loginUrl}`,
+    )
+  }
   return new Error(
     `Cloudflare Access sign-in required for "${hostname}"${detail}. ` +
     `A browser sign-in was started; finish signing in, then retry the request. ` +
     `If no browser opened, run: cloudflared access login ${loginUrl}`,
   )
+}
+
+// -- Background Cloudflare sign-in confirmation --
+// Background triggers (scheduled model polls, startup, auxiliary requests) must
+// not open a browser window by themselves. They record a prompt and open the
+// browser only after the user confirms. Explicit user inference and explicit
+// model refresh keep the old direct sign-in behavior.
+const AUTH_PROMPT_COOLDOWN_MS = 15 * 60 * 1000
+const AUTH_PROMPTS = new Map()
+const AUTH_QUESTION_ID = 'cloudflare-access-sign-in'
+const AUTH_APPROVE_LABEL = 'Open sign-in window (Recommended)'
+const AUTH_DECLINE_LABEL = 'Not now'
+
+// The pi-ai adapter does not forward `purpose` into the model fetch options,
+// so the request-headers hook records each call's routing metadata briefly for
+// the fetch wrapper to consume. Keys include provider and endpoint.
+const REQUEST_META_QUEUES = new Map()
+const REQUEST_META_MAX_AGE_MS = 60 * 1000
+
+function requestMetaKey(provider, baseURL) {
+  const base = typeof baseURL === 'string' ? baseURL.trim().replace(/\/+$/, '') : ''
+  return `${String(provider ?? '')}|${base}`
+}
+
+function rememberRequestMeta(request) {
+  const key = requestMetaKey(request?.provider, request?.baseURL)
+  const queue = REQUEST_META_QUEUES.get(key) ?? []
+  const now = Date.now()
+  const fresh = queue.filter(entry => now - entry.at <= REQUEST_META_MAX_AGE_MS)
+  fresh.push({
+    sessionId: request?.sessionId,
+    purpose: request?.purpose,
+    at: now,
+  })
+  while (fresh.length > 10) fresh.shift()
+  REQUEST_META_QUEUES.set(key, fresh)
+}
+
+function takeRequestMeta(provider, baseURL) {
+  let key = requestMetaKey(provider, baseURL)
+  let queue = REQUEST_META_QUEUES.get(key)
+  if (queue === undefined) {
+    // The adapter's model base URL may differ from the resolved header baseURL
+    // by a trailing path; fall back to the same provider's oldest fresh entry.
+    const prefix = `${String(provider ?? '')}|`
+    for (const [candidateKey, candidateQueue] of REQUEST_META_QUEUES) {
+      if (candidateKey.startsWith(prefix) && candidateQueue.length > 0) {
+        key = candidateKey
+        queue = candidateQueue
+        break
+      }
+    }
+  }
+  if (queue === undefined || queue.length === 0) return undefined
+  const now = Date.now()
+  let entry
+  while (queue.length > 0) {
+    const candidate = queue.shift()
+    if (now - candidate.at <= REQUEST_META_MAX_AGE_MS) {
+      entry = candidate
+      break
+    }
+  }
+  if (queue.length === 0) REQUEST_META_QUEUES.delete(key)
+  return entry
+}
+
+function manualSignInCommand(target) {
+  const binary = findCloudflared({ cloudflaredPath: target.cloudflaredPath }) ?? cachedCloudflaredPath()
+  return manualLoginCommand(binary, target.loginUrl)
+}
+
+function authPromptSnapshot() {
+  const entries = [...AUTH_PROMPTS.values()]
+    .filter(entry => entry.state === 'pending' || entry.state === 'notice')
+    .sort((left, right) => right.createdAt - left.createdAt)
+  const latest = entries[0]
+  if (latest === undefined) return undefined
+  return {
+    hostname: latest.hostname,
+    loginUrl: latest.loginUrl,
+    message: latest.message,
+    manualCommand: latest.manualCommand,
+    createdAt: latest.createdAt,
+    state: latest.state,
+  }
+}
+
+function recordAuthPrompt(target, reason, source, loginOptions) {
+  const existing = AUTH_PROMPTS.get(target.hostname)
+  if (existing !== undefined && existing.state === 'pending') return existing
+  const detail = typeof reason === 'string' && reason.length > 0 ? ` (${reason})` : ''
+  const manualCommand = manualSignInCommand(target)
+  const entry = {
+    hostname: target.hostname,
+    loginUrl: target.loginUrl,
+    reason,
+    source,
+    loginOptions,
+    manualCommand,
+    createdAt: Date.now(),
+    state: 'pending',
+    declinedAt: undefined,
+    message: `Cloudflare Access sign-in is needed for "${target.hostname}"${detail}. `
+      + 'Confirm the DSH prompt to open the browser window, or start sign-in from Model Extensions. '
+      + `Manual command: ${manualCommand}`,
+  }
+  AUTH_PROMPTS.set(target.hostname, entry)
+  return entry
+}
+
+function findIdleRootAgent(ctx, sessionId) {
+  const agents = typeof ctx?.get === 'function' ? ctx.get('agents') : ctx?.agents
+  if (agents === undefined || agents === null) return undefined
+  const isOrdinaryRoot = agent => agent?.session?.header?.origin !== 'subagent'
+  const isIdle = agent => agent?.status === 'idle'
+  if (sessionId !== undefined && typeof agents.get === 'function') {
+    const agent = agents.get(sessionId)
+    return agent !== undefined && isOrdinaryRoot(agent) && isIdle(agent) ? agent : undefined
+  }
+  if (typeof agents.list !== 'function') return undefined
+  const candidates = agents.list().filter(agent => isOrdinaryRoot(agent) && isIdle(agent))
+  candidates.sort((left, right) =>
+    (right.session?.header?.createdAt ?? 0) - (left.session?.header?.createdAt ?? 0))
+  return candidates[0]
+}
+
+function markAuthPromptNotice(target, reason) {
+  const entry = AUTH_PROMPTS.get(target.hostname)
+  if (entry === undefined) return
+  const detail = typeof reason === 'string' && reason.length > 0 ? ` (${reason})` : ''
+  entry.state = 'notice'
+  entry.createdAt = Date.now()
+  entry.message = `Cloudflare Access sign-in is needed for "${target.hostname}"${detail}. `
+    + 'Open Model Extensions to start sign-in. '
+    + `Manual command: ${entry.manualCommand}`
+}
+
+async function askForCloudflareSignIn({ ctx, target, logger, sessionId, reason }) {
+  const entry = AUTH_PROMPTS.get(target.hostname)
+  if (entry === undefined) return false
+  const questions = typeof ctx?.get === 'function' ? ctx.get('userQuestions') : ctx?.userQuestions
+  const agent = findIdleRootAgent(ctx, sessionId)
+  if (agent === undefined || questions === undefined || typeof questions.ask !== 'function') {
+    markAuthPromptNotice(target, reason)
+    logger?.warn?.(`dsh-cf-ztna-helper: Cloudflare Access sign-in needed for ${target.hostname}; `
+      + `no idle session prompt is available. Open Model Extensions to start sign-in or run: ${entry.manualCommand}`)
+    return false
+  }
+  const detail = typeof reason === 'string' && reason.length > 0 ? ` (${reason})` : ''
+  let answer
+  try {
+    answer = await questions.ask({
+      agent,
+      questions: [{
+        id: AUTH_QUESTION_ID,
+        header: 'Cloudflare Access',
+        question: `Cloudflare Access sign-in is needed for "${target.hostname}"${detail}. `
+          + 'Open the sign-in window in your browser now?',
+        options: [
+          { label: AUTH_APPROVE_LABEL, description: 'Starts cloudflared access login in your default browser.' },
+          { label: AUTH_DECLINE_LABEL, description: 'Do not open a window; you can start sign-in later from Model Extensions.' },
+        ],
+      }],
+    })
+  } catch (error) {
+    markAuthPromptNotice(target, reason)
+    const message = error instanceof Error ? error.message : String(error)
+    logger?.warn?.(`dsh-cf-ztna-helper: Cloudflare Access sign-in prompt unavailable for ${target.hostname}: ${message}`)
+    return false
+  }
+  const chosen = Array.isArray(answer?.answers)
+    ? answer.answers.find(item => item?.id === AUTH_QUESTION_ID)
+    : undefined
+  const selected = Array.isArray(chosen?.selected) ? chosen.selected : []
+  // The Web card may send the label without the "(Recommended)" suffix.
+  return selected.some(label => /^open sign-in window/i.test(String(label)))
+}
+
+async function confirmBackgroundSignIn({ ctx, target, logger, sessionId, reason }) {
+  const entry = AUTH_PROMPTS.get(target.hostname)
+  if (entry === undefined || entry.state !== 'pending') return
+  const approved = await askForCloudflareSignIn({ ctx, target, logger, sessionId, reason })
+  if (AUTH_PROMPTS.get(target.hostname) !== entry) return
+  // The prompt may have been dismissed, replaced by a notice, or errored
+  // while the user was deciding; only a still-pending prompt may start login.
+  if (entry.state !== 'pending') return
+  if (!approved) {
+    entry.state = 'declined'
+    entry.declinedAt = Date.now()
+    logger?.info?.(`dsh-cf-ztna-helper: Cloudflare Access sign-in declined for ${target.hostname}`)
+    return
+  }
+  AUTH_PROMPTS.delete(target.hostname)
+  logger?.info?.(`dsh-cf-ztna-helper: Cloudflare Access sign-in confirmed for ${target.hostname}`)
+  const started = await ensureCloudflareLogin({
+    hostname: target.hostname,
+    loginUrl: target.loginUrl,
+    cloudflaredPath: target.cloudflaredPath,
+    logger,
+    ...(entry.loginOptions ?? {}),
+  })
+  if (!started?.ok) {
+    const failure = started?.message ?? started?.code ?? 'cloudflared could not be started'
+    logger?.warn?.(`dsh-cf-ztna-helper: Cloudflare Access sign-in failed for ${target.hostname}: ${failure}`)
+    AUTH_PROMPTS.set(target.hostname, {
+      ...entry,
+      state: 'notice',
+      createdAt: Date.now(),
+      message: `Cloudflare Access sign-in could not be started for "${target.hostname}": ${failure}. `
+        + 'Open Model Extensions to retry sign-in. '
+        + `Manual command: ${entry.manualCommand}`,
+    })
+  }
+}
+
+/**
+ * Start a Cloudflare Access sign-in. Explicit user actions spawn cloudflared
+ * immediately; background triggers only record a prompt and wait for the user.
+ */
+async function ensureCloudflareSignIn({
+  ctx,
+  target,
+  logger,
+  userInitiated = false,
+  sessionId,
+  source,
+  reason,
+  loginOptions = {},
+}) {
+  const loginBase = {
+    hostname: target.hostname,
+    loginUrl: target.loginUrl,
+    cloudflaredPath: target.cloudflaredPath,
+    logger,
+    ...loginOptions,
+  }
+  if (userInitiated) {
+    AUTH_PROMPTS.delete(target.hostname)
+    return ensureCloudflareLogin(loginBase)
+  }
+  if (cloudflareLoginRunning(target.hostname)) {
+    return ensureCloudflareLogin(loginBase)
+  }
+  const existing = AUTH_PROMPTS.get(target.hostname)
+  if (existing !== undefined && existing.state === 'pending') {
+    return { ok: true, code: 'login-confirmation-pending', message: existing.message }
+  }
+  const cooldownStartedAt = existing?.state === 'declined'
+    ? existing.declinedAt ?? existing.createdAt
+    : existing?.createdAt
+  if (existing !== undefined && cooldownStartedAt !== undefined
+    && Date.now() - cooldownStartedAt < AUTH_PROMPT_COOLDOWN_MS) {
+    if (existing.state === 'declined') {
+      return {
+        ok: false,
+        code: 'login-declined',
+        message: `Cloudflare Access sign-in for ${target.hostname} was declined; `
+          + `start sign-in from Model Extensions or run: ${existing.manualCommand}`,
+      }
+    }
+    return { ok: false, code: 'login-notice-only', message: existing.message }
+  }
+  const entry = recordAuthPrompt(target, reason, source, loginOptions)
+  void confirmBackgroundSignIn({ ctx, target, logger, sessionId, reason }).catch((error) => {
+    logger?.warn?.(`dsh-cf-ztna-helper: Cloudflare Access sign-in prompt failed for ${target.hostname}: `
+      + `${error instanceof Error ? error.message : String(error)}`)
+  })
+  return { ok: true, code: 'login-confirmation-required', message: entry.message }
 }
 
 // -- Cloudflare-aware model discovery --
@@ -893,7 +1170,7 @@ function wrapModelDiscovery(ctx, settings, logger, config) {
  *   response.url reveals the challenge.
  * Plain endpoints never emit these markers and pass through untouched.
  */
-function observingFetch(baseFetch, { provider, baseURL, config, settings, logger }) {
+function observingFetch(baseFetch, { provider, baseURL, config, settings, logger, ctx, requestMeta }) {
   const underlying = typeof baseFetch === 'function' ? baseFetch : globalThis.fetch
   return async (input, init) => {
     const response = await underlying(input, init)
@@ -904,12 +1181,22 @@ function observingFetch(baseFetch, { provider, baseURL, config, settings, logger
     if (challenge === undefined) return response
     const learned = learnZtnaTarget({ provider, challenge, baseURL, section, config })
     if (learned !== undefined) {
-      ensureCloudflareLogin({
-        hostname: learned.hostname,
-        loginUrl: learned.loginUrl,
-        cloudflaredPath: access.cloudflaredPath,
+      const userInitiated = requestMeta?.purpose === undefined
+      void ensureCloudflareSignIn({
+        ctx,
+        target: { ...learned, cloudflaredPath: access.cloudflaredPath },
         logger,
+        userInitiated,
+        sessionId: requestMeta?.sessionId,
+        source: 'fetch',
       }).catch(() => {})
+      if (!userInitiated) {
+        throw new Error(
+          `Cloudflare Access challenge detected for "${learned.hostname}" on provider "${provider}". ` +
+          'A sign-in confirmation prompt or Model Extensions notice was requested in DSH; confirm it to open a browser window, ' +
+          `or start sign-in from Model Extensions. If no prompt is visible, run: cloudflared access login ${learned.loginUrl}`,
+        )
+      }
       throw new Error(
         `Cloudflare Access challenge detected for "${learned.hostname}" on provider "${provider}". ` +
         `A browser sign-in was started; finish signing in, then retry the request. ` +
@@ -929,7 +1216,7 @@ function observingFetch(baseFetch, { provider, baseURL, config, settings, logger
  * fire-and-forget login, and records the hostname as learned ZTNA evidence so
  * the next request knows to inject the cookie.
  */
-async function startCloudflareLogin({ config, section, logger, baseURL, options = {} }) {
+async function startCloudflareLogin({ config, section, logger, baseURL, options = {}, ctx }) {
   const access = cloudflareAccessOf(config, section)
   if (!access.enabled) {
     return { ok: false, code: 'disabled', message: 'cloudflareAccess.enabled is false' }
@@ -956,12 +1243,14 @@ async function startCloudflareLogin({ config, section, logger, baseURL, options 
     }
   }
   LEARNED_ZTNA_HOSTNAMES.add(target.hostname)
-  return ensureCloudflareLogin({
-    hostname: target.hostname,
-    loginUrl,
-    cloudflaredPath: access.cloudflaredPath,
+  const { userInitiated = false, ...loginOptions } = options
+  return ensureCloudflareSignIn({
+    ctx,
+    target: { ...target, loginUrl, cloudflaredPath: access.cloudflaredPath },
     logger,
-    ...options,
+    userInitiated: userInitiated === true,
+    source: 'service',
+    loginOptions,
   })
 }
 
@@ -1268,7 +1557,7 @@ function readSection(settings) {
   return sectionCacheValue
 }
 
-function wrapSnapshot(snapshot, settings, logger, config) {
+function wrapSnapshot(snapshot, settings, logger, config, ctx) {
   if (snapshot === undefined || snapshot.models === undefined) return
   if (WRAPPED_SNAPSHOTS.has(snapshot)) return
   WRAPPED_SNAPSHOTS.add(snapshot)
@@ -1291,7 +1580,18 @@ function wrapSnapshot(snapshot, settings, logger, config) {
       ...(options ?? {}),
       // Observe every pi-ai HTTP response for Cloudflare Access markers, even
       // for providers with no UA/keyPool. Plain endpoints never emit them.
-      fetch: observingFetch(options?.fetch, { provider, baseURL: model?.baseUrl, config, settings, logger }),
+      fetch: observingFetch(options?.fetch, {
+        provider,
+        baseURL: model?.baseUrl,
+        config,
+        settings,
+        logger,
+        ctx,
+        requestMeta: takeRequestMeta(provider, model?.baseUrl) ?? {
+          sessionId: options?.sessionId,
+          purpose: options?.purpose,
+        },
+      }),
       ...(hasUA || hasKeyPool ? {
         transformHeaders: async (headers) => {
           const result = { ...(headers ?? {}) }
@@ -1334,18 +1634,18 @@ function wrapSnapshot(snapshot, settings, logger, config) {
   }
 }
 
-function wrapAdapter(adapter, settings, logger, config) {
+function wrapAdapter(adapter, settings, logger, config, ctx) {
   if (adapter === undefined || WRAPPED_ADAPTERS.has(adapter)) return
   WRAPPED_ADAPTERS.add(adapter)
 
   const originalCurrent = adapter.current.bind(adapter)
   adapter.current = () => {
     const snapshot = originalCurrent()
-    wrapSnapshot(snapshot, settings, logger, config)
+    wrapSnapshot(snapshot, settings, logger, config, ctx)
     return snapshot
   }
   // 注册时可能已经解析过 snapshot（官方 current() 是惰性的，但也可能已生成）
-  if (adapter.snapshot !== undefined) wrapSnapshot(adapter.snapshot, settings, logger, config)
+  if (adapter.snapshot !== undefined) wrapSnapshot(adapter.snapshot, settings, logger, config, ctx)
 }
 
 // ── 设置桥（供设置侧边栏「模型扩展」分节读写官方 llm-pi-ai 分节）──────────────
@@ -1433,6 +1733,7 @@ function makeBridgeRoutes(settings, config, logger) {
             writable: settings.writable !== false,
             keyHealth: keyHealthSnapshot(readSection(settings)),
             cloudflareAccess: cloudflareAccessOf(config, readSection(settings), selectedProvider),
+            authPrompt: authPromptSnapshot(),
           },
         }
       } catch (error) {
@@ -1471,7 +1772,25 @@ function makeBridgeRoutes(settings, config, logger) {
       const baseURL = typeof payload.baseURL === 'string' && payload.baseURL.trim().length > 0
         ? payload.baseURL.trim()
         : undefined
-      return startCloudflareLogin({ config, section: readSection(settings), logger, baseURL })
+      return startCloudflareLogin({
+        config,
+        section: readSection(settings),
+        logger,
+        baseURL,
+        options: { userInitiated: true },
+      })
+    },
+    async cloudflareDismissPrompt(request) {
+      const payload = request !== null && typeof request === 'object' ? request : {}
+      const hostname = typeof payload.hostname === 'string' ? payload.hostname.trim() : ''
+      if (hostname.length > 0) {
+        const entry = AUTH_PROMPTS.get(hostname)
+        if (entry !== undefined) {
+          entry.state = 'declined'
+          entry.declinedAt = Date.now()
+        }
+      }
+      return { ok: true, dismissed: hostname.length > 0 }
     },
   }
 
@@ -1586,6 +1905,24 @@ function makeBridgeRoutes(settings, config, logger) {
         }
       },
     },
+    {
+      kind: 'exact',
+      path: `${BRIDGE_PREFIX}/cloudflare-prompt-dismiss`,
+      handler: async (req, res) => {
+        if (!guard(req, res)) return
+        const body = await readJsonBody(req)
+        if (body === undefined) {
+          writeJson(res, 400, { ok: false, code: 'bad-request', message: 'malformed JSON body' })
+          return
+        }
+        try {
+          writeJson(res, 200, await handlers.cloudflareDismissPrompt(body))
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          writeJson(res, 200, { ok: false, code: 'internal', message })
+        }
+      },
+    },
   ]
 }
 
@@ -1607,7 +1944,7 @@ export function apply(ctx, config = {}) {
   const scan = () => {
     for (const registration of ctx.llm.adapters.values()) {
       if (isPiAiAdapter(registration?.adapter)) {
-        wrapAdapter(registration.adapter, ctx.settings, ctx.logger, config)
+        wrapAdapter(registration.adapter, ctx.settings, ctx.logger, config, ctx)
       }
     }
   }
@@ -1619,6 +1956,7 @@ export function apply(ctx, config = {}) {
   const access = cloudflareAccessOf(config, readSection(ctx.settings))
   if (access.enabled) {
     ctx.on('llm-pi-ai/request-headers', (request, headers, next) => {
+      rememberRequestMeta(request)
       const target = ztnaTargetFor({
         provider: request.provider,
         baseURL: request.baseURL,
@@ -1631,15 +1969,26 @@ export function apply(ctx, config = {}) {
         cookie = cookieForHostname(target.hostname, target.cookieName, target.tokenGlob)
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
-        // Fire-and-forget: do not await the browser login. The failed request
-        // is not retried (locked decision 3); the next request succeeds.
-        ensureCloudflareLogin({
-          hostname: target.hostname,
-          loginUrl: target.loginUrl,
-          cloudflaredPath: target.cloudflaredPath,
+        // Ordinary conversation requests are explicit user inference; auxiliary
+        // requests (purpose set) run in the background and must prompt first.
+        const userInitiated = request.purpose === undefined
+        // Fire-and-forget: do not await the browser login/prompt. The failed
+        // request is not retried (locked decision 3); the next request succeeds.
+        void ensureCloudflareSignIn({
+          ctx,
+          target,
           logger: ctx.logger,
+          userInitiated,
+          sessionId: request.sessionId,
+          source: 'request',
+          reason,
         }).catch(() => {})
-        throw cloudflareSignInRequired(target.hostname, target.loginUrl, reason)
+        throw cloudflareSignInRequired(
+          target.hostname,
+          target.loginUrl,
+          reason,
+          userInitiated ? 'started' : 'prompted',
+        )
       }
       headers.set('cookie', cookie)
       // DSH's undici fetch asks for gzip/deflate by default; the tunnel +
@@ -1663,7 +2012,14 @@ export function apply(ctx, config = {}) {
     ensureLogin: async (request = {}) => {
       const payload = request !== null && typeof request === 'object' ? request : {}
       const { baseURL, ...options } = payload
-      return startCloudflareLogin({ config, section: readSection(ctx.settings), logger: ctx.logger, baseURL, options })
+      return startCloudflareLogin({
+        config,
+        section: readSection(ctx.settings),
+        logger: ctx.logger,
+        baseURL,
+        options,
+        ctx,
+      })
     },
   }
   if (typeof ctx.effect === 'function' && typeof ctx.provide === 'function') {

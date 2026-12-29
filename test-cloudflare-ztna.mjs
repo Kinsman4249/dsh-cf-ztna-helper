@@ -131,16 +131,33 @@ function makeFakeCloudflared(dir) {
   return { script, logFile }
 }
 
-function makeContext({ providers = {}, logger = makeLogger(), withService = false, withRoutes = false } = {}) {
+function makeContext({
+  providers = {},
+  logger = makeLogger(),
+  withService = false,
+  withRoutes = false,
+  agents,
+  userQuestions,
+} = {}) {
   const store = { 'llm-pi-ai': { providers } }
   const handlers = new Map()
   const routes = []
   const provided = {}
-  const settings = { get: (ns) => store[String(ns)] }
+  const settings = {
+    get: (ns) => store[String(ns)],
+    describe: () => [{ ns: 'llm-pi-ai', value: store['llm-pi-ai'], schema: {} }],
+  }
   const ctx = {
     llm: { adapters: new Map() },
     settings,
     logger,
+    ...(agents === undefined ? {} : { agents }),
+    ...(userQuestions === undefined ? {} : { userQuestions }),
+    get: (name) => {
+      if (name === 'agents') return agents
+      if (name === 'userQuestions') return userQuestions
+      return undefined
+    },
     on: (event, handler) => { handlers.set(event, handler) },
     inject: (deps, callback) => {
       if (!withRoutes) return
@@ -1136,6 +1153,59 @@ test('fetch wrapper detects manual/follow challenges, learns the provider, start
   assert.equal(logText.includes('plain-obs'), false)
 })
 
+test('fetch wrapper prompts for an auxiliary request challenge and opens directly for ordinary inference', async (t) => {
+  if (process.platform === 'win32') return
+  const dir = tempDir(t)
+  const { script, logFile } = makeFakeCloudflared(dir)
+  const host = 'ztna-obs-bg.example.test'
+  const config = {
+    cloudflareAccess: {
+      enabled: true,
+      provider: 'ztna-obs-bg-override',
+      cloudflaredPath: script,
+    },
+  }
+  const made = makeContext({ providers: {} })
+  const adapter = makeAdapter((model, context, options) => options.fetch(`https://${host}/v1/models`, {}))
+  made.ctx.llm.adapters.set('pi-ai', { adapter: adapter.adapter })
+  apply(made.ctx, config)
+  const snap = adapter.adapter.current()
+  const handler = made.handlers.get('llm-pi-ai/request-headers')
+  const response = () => ({
+    ok: false,
+    status: 302,
+    url: `https://${host}/v1/models`,
+    headers: new Headers({
+      location: `https://team.cloudflareaccess.com/cdn-cgi/access/login/${host}?kid=abc`,
+    }),
+  })
+
+  handler({ provider: 'ztna-obs-bg', baseURL: `https://${host}/v1`, purpose: 'session-title' }, new Headers(), () => {})
+  await assert.rejects(
+    () => snap.models.streamSimple(
+      { provider: 'ztna-obs-bg', baseUrl: `https://${host}/v1` },
+      {},
+      { fetch: async () => response() },
+    ),
+    (error) => {
+      assert.match(error.message, /sign-in confirmation prompt/)
+      return true
+    },
+  )
+  await sleep(30)
+  assert.equal(fs.existsSync(logFile), false)
+
+  let explicitError
+  try {
+    handler({ provider: 'ztna-obs-bg', baseURL: `https://${host}/v1` }, new Headers(), () => {})
+  } catch (error) {
+    explicitError = error
+  }
+  assert.ok(explicitError instanceof Error)
+  assert.match(explicitError.message, /browser sign-in was started/)
+  assert.ok(await waitForFile(logFile, `access login https://${host}`))
+})
+
 // -- model discovery: Cloudflare-aware error and browser sign-in --
 test('discovery wrapper starts browser sign-in and returns an actionable error for a known ZTNA endpoint', async (t) => {
   if (process.platform === 'win32') return
@@ -1399,6 +1469,7 @@ test('Cordis service llmPiAiHeadersCloudflare exposes helpers and idempotent ens
   const fake = makeFakeSpawn([child])
   const injected = {
     baseURL: `https://${host}/v1`,
+    userInitiated: true,
     spawn: fake.spawn,
     existsSync: () => true,
     autoDownload: false,
@@ -1417,6 +1488,182 @@ test('Cordis service llmPiAiHeadersCloudflare exposes helpers and idempotent ens
   // Applying without ctx.provide/ctx.effect (the existing rotation mock) must stay safe.
   const noService = makeContext({ providers: {} })
   assert.doesNotThrow(() => apply(noService.ctx, config))
+})
+
+test('background request-headers prompts in an idle DSH session and opens the browser only after approval', async (t) => {
+  if (process.platform === 'win32') return
+  const dir = tempDir(t)
+  const { script, logFile } = makeFakeCloudflared(dir)
+  const host = 'ztna-bg-prompt.example.test'
+  const config = {
+    cloudflareAccess: {
+      enabled: true,
+      provider: 'ztna-bg',
+      tokenGlob: path.join(dir, `${host}-*-token`),
+      loginUrl: `https://${host}`,
+      cloudflaredPath: script,
+    },
+  }
+  const agent = {
+    status: 'idle',
+    session: { header: { origin: undefined, createdAt: 123 } },
+  }
+  let askedResolve
+  const asked = new Promise((resolve) => { askedResolve = resolve })
+  let answerResolve
+  const questions = []
+  const userQuestions = {
+    ask: (request) => {
+      questions.push(request)
+      askedResolve()
+      return new Promise((resolve) => { answerResolve = resolve })
+    },
+  }
+  const agents = { get: () => agent, list: () => [agent] }
+  const made = makeContext({ providers: { 'ztna-bg': { baseURL: `https://${host}/v1` } }, agents, userQuestions })
+  apply(made.ctx, config)
+  const handler = made.handlers.get('llm-pi-ai/request-headers')
+  let error
+  try {
+    handler({ provider: 'ztna-bg', baseURL: `https://${host}/v1`, purpose: 'session-title' }, new Headers(), () => {})
+  } catch (caught) {
+    error = caught
+  }
+  assert.ok(error instanceof Error)
+  assert.match(error.message, /Cloudflare Access sign-in required/)
+  assert.match(error.message, /sign-in confirmation prompt/)
+  await asked
+  assert.equal(questions.length, 1)
+  assert.equal(questions[0].agent, agent)
+  assert.equal(questions[0].questions[0].id, 'cloudflare-access-sign-in')
+  assert.equal(fs.existsSync(logFile), false)
+
+  answerResolve({ answers: [{ id: 'cloudflare-access-sign-in', selected: ['Open sign-in window'] }] })
+  assert.ok(await waitForFile(logFile, `access login https://${host}`))
+})
+
+test('background prompt falls back to the Model Extensions notice, dismiss route clears it, explicit sign-in opens directly', async (t) => {
+  if (process.platform === 'win32') return
+  const dir = tempDir(t)
+  const { script, logFile } = makeFakeCloudflared(dir)
+  const host = 'ztna-notice.example.test'
+  const config = {
+    cloudflareAccess: {
+      enabled: true,
+      provider: 'ztna-notice',
+      tokenGlob: path.join(dir, `${host}-*-token`),
+      loginUrl: `https://${host}`,
+      cloudflaredPath: script,
+    },
+  }
+  // No idle session is available, so the prompt must fall back to the card.
+  const made = makeContext({
+    providers: { 'ztna-notice': { baseURL: `https://${host}/v1` } },
+    withService: true,
+    withRoutes: true,
+    agents: { get: () => undefined, list: () => [] },
+  })
+  apply(made.ctx, config)
+  const handler = made.handlers.get('llm-pi-ai/request-headers')
+  try {
+    handler({ provider: 'ztna-notice', baseURL: `https://${host}/v1`, purpose: 'session-title' }, new Headers(), () => {})
+  } catch {
+    // The failed background request throws immediately; the notice is recorded.
+  }
+  const describeRoute = made.routes.find(candidate => candidate.path === '/api/dsh-cf-ztna-helper/describe')
+  assert.ok(describeRoute !== undefined)
+  let prompt
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const res = makeRes()
+    await describeRoute.handler(makeReq({ body: { provider: 'ztna-notice' } }), res)
+    const payload = parsePayload(res)
+    prompt = payload?.value?.authPrompt
+    if (prompt?.state === 'notice') break
+    await sleep(20)
+  }
+  assert.equal(prompt?.hostname, host)
+  assert.equal(prompt?.state, 'notice')
+  assert.match(prompt?.message ?? '', /Model Extensions/)
+  assert.match(prompt?.manualCommand ?? '', new RegExp(`access login https://${host.replace(/\./g, '\\.')}`))
+  assert.equal(fs.existsSync(logFile), false)
+
+  const dismissRoute = made.routes.find(candidate => candidate.path === '/api/dsh-cf-ztna-helper/cloudflare-prompt-dismiss')
+  assert.ok(dismissRoute !== undefined)
+  const forbidden = makeRes()
+  await dismissRoute.handler(makeReq({ remoteAddress: '10.0.0.5', body: { hostname: host } }), forbidden)
+  assert.equal(forbidden.status, 403)
+  const dismissed = makeRes()
+  await dismissRoute.handler(makeReq({ body: { hostname: host } }), dismissed)
+  assert.equal(dismissed.status, 200)
+  assert.equal(parsePayload(dismissed).ok, true)
+  const afterDismiss = makeRes()
+  await describeRoute.handler(makeReq({ body: { provider: 'ztna-notice' } }), afterDismiss)
+  assert.equal(parsePayload(afterDismiss).value.authPrompt, undefined)
+
+  // Explicit user sign-in still starts the browser directly and clears the notice.
+  const loginRoute = made.routes.find(candidate => candidate.path === '/api/dsh-cf-ztna-helper/cloudflare-login')
+  const explicit = makeRes()
+  await loginRoute.handler(makeReq({ body: { baseURL: `https://${host}/v1` } }), explicit)
+  assert.equal(parsePayload(explicit).value.code, 'login-started')
+  assert.ok(await waitForFile(logFile, `access login https://${host}`))
+})
+
+test('background prompt decline suppresses repeated prompts until an explicit user action', async (t) => {
+  if (process.platform === 'win32') return
+  const dir = tempDir(t)
+  const { script, logFile } = makeFakeCloudflared(dir)
+  const host = 'ztna-decline.example.test'
+  const config = {
+    cloudflareAccess: {
+      enabled: true,
+      provider: 'ztna-decline',
+      tokenGlob: path.join(dir, `${host}-*-token`),
+      loginUrl: `https://${host}`,
+      cloudflaredPath: script,
+    },
+  }
+  const agent = { status: 'idle', session: { header: { origin: undefined, createdAt: 1 } } }
+  let asks = 0
+  const userQuestions = {
+    ask: async () => {
+      asks += 1
+      return { answers: [{ id: 'cloudflare-access-sign-in', selected: ['Not now'] }] }
+    },
+  }
+  const made = makeContext({
+    providers: { 'ztna-decline': { baseURL: `https://${host}/v1` } },
+    withService: true,
+    agents: { get: () => agent, list: () => [agent] },
+    userQuestions,
+  })
+  apply(made.ctx, config)
+  const handler = made.handlers.get('llm-pi-ai/request-headers')
+  try {
+    handler({ provider: 'ztna-decline', baseURL: `https://${host}/v1`, purpose: 'session-title' }, new Headers(), () => {})
+  } catch {
+    // Expected sign-in-required error.
+  }
+  const service = made.provided.llmPiAiHeadersCloudflare
+  let declined
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    declined = await service.ensureLogin({ baseURL: `https://${host}/v1` })
+    if (declined.code === 'login-declined') break
+    await sleep(20)
+  }
+  assert.equal(declined.code, 'login-declined')
+  assert.equal(declined.ok, false)
+  assert.equal(asks, 1)
+  assert.equal(fs.existsSync(logFile), false)
+
+  const explicit = await service.ensureLogin({
+    baseURL: `https://${host}/v1`,
+    userInitiated: true,
+    spawn: makeFakeSpawn([fakeChild()]).spawn,
+    existsSync: () => true,
+    autoDownload: false,
+  })
+  assert.equal(explicit.ok, true)
+  assert.equal(explicit.code, 'login-started')
 })
 
 test('bridge route cloudflare-login is loopback-only, POST-only, validates JSON, and returns expected shape', async (t) => {

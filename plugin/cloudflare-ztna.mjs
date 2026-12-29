@@ -711,6 +711,14 @@ export function cloudflaredServiceStatus({
 
 const loginLocks = new Map()
 
+/**
+ * Whether a browser sign-in is currently running for a hostname. Background
+ * callers use this to avoid starting a second window or a second prompt.
+ */
+export function cloudflareLoginRunning(hostname) {
+  return typeof hostname === 'string' && loginLocks.has(hostname.trim())
+}
+
 function attachCompletion(result, completion) {
   Object.defineProperty(result, 'completion', { value: completion, enumerable: false, configurable: true })
   return result
