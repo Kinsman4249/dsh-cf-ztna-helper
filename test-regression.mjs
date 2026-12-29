@@ -50,6 +50,7 @@ test('release workflow builds and uploads Windows self-extracting installers', (
   assert.match(workflow, /6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264/)
   assert.match(workflow, /017709a6d7e6bebb1e6691a0e856002a78ba1431531a31495ce85a04c69305b1/)
   assert.match(workflow, /makensis/)
+  assert.match(workflow, /NSIS\\makensis\.exe/)
   assert.match(workflow, /Dry-run bootstrap\.ps1/)
   assert.match(workflow, /Dry-run Windows installer setup script/)
   assert.match(workflow, /needs: \[prepare, build, windows-installer\]/)

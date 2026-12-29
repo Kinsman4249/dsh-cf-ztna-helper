@@ -470,8 +470,19 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $version = '${{ needs.prepare.outputs.tag }}' -replace '^v',''
-          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
-          if (-not $makensis) { throw 'makensis was not found on PATH' }
+          $makensisCandidates = @()
+          $makensisCommand = Get-Command makensis -ErrorAction SilentlyContinue
+          if ($makensisCommand) {
+            if ($makensisCommand.Source) { $makensisCandidates += $makensisCommand.Source }
+            if ($makensisCommand.Path) { $makensisCandidates += $makensisCommand.Path }
+          }
+          foreach ($root in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
+            if ($root) { $makensisCandidates += (Join-Path $root 'NSIS\makensis.exe') }
+          }
+          $makensis = $makensisCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+          if (-not $makensis) {
+            throw 'makensis was not found on PATH or under Program Files (x86)\NSIS\makensis.exe'
+          }
           $common = @("/DVERSION=$version")
           & $makensis @common '/DARCH=x64' '/DCLOUDFLARED=build/windows/cloudflared-windows-amd64.exe' '/DSHA256=6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264' 'windows/dsh-cf-ztna-helper.nsi'
           if ($LASTEXITCODE -ne 0) { throw "makensis failed for x64 with exit code $LASTEXITCODE" }
