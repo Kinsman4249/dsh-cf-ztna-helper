@@ -31,6 +31,8 @@ test('Windows installer scripts contain the pinned components and expected behav
   assert.match(nsis, /cloudflared\.exe/)
   assert.match(nsis, /File "\.\.\\package\.json"/)
   assert.match(nsis, /File "install\.ps1"/)
+  assert.match(nsis, /OutFile "\.\.\\dist\\dsh-cf-ztna-helper-windows-x64-setup\.exe"/)
+  assert.match(nsis, /OutFile "\.\.\\dist\\dsh-cf-ztna-helper-windows-x86-setup\.exe"/)
   assert.match(nsis, /dsh-cf-ztna-helper-windows-x64-setup\.exe/)
   assert.match(nsis, /dsh-cf-ztna-helper-windows-x86-setup\.exe/)
 })

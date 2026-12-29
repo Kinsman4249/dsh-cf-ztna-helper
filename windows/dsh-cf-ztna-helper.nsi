@@ -20,9 +20,9 @@ Unicode True
 !endif
 
 !if "${ARCH}" == "x64"
-  OutFile "dist\dsh-cf-ztna-helper-windows-x64-setup.exe"
+  OutFile "..\dist\dsh-cf-ztna-helper-windows-x64-setup.exe"
 !else if "${ARCH}" == "x86"
-  OutFile "dist\dsh-cf-ztna-helper-windows-x86-setup.exe"
+  OutFile "..\dist\dsh-cf-ztna-helper-windows-x86-setup.exe"
 !else
   !error "Unsupported ARCH: ${ARCH}"
 !endif
