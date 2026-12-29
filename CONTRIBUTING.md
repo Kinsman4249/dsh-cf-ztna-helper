@@ -1,4 +1,4 @@
-# Contributing to dsh-llm-pi-ai-headers
+# Contributing to dsh-cf-ztna-helper
 
 Thanks for considering a contribution! This is a small project and the process is intentionally lightweight.
 

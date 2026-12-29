@@ -1,5 +1,5 @@
 /**
- * dsh-llm-pi-ai-headers — 保留官方适配器的 User-Agent 注入器。
+ * dsh-cf-ztna-helper — 保留官方适配器的 User-Agent 注入器。
  *
  * 旧版插件会禁用并替换官方 `llm-pi-ai` 适配器，因此必须自己解析 SSE 流，
  * 也因此承担了参数截断 400、reasoning_content 回传等契约风险。
@@ -26,6 +26,7 @@ import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import {
+  cachedCloudflaredPath,
   cloudflaredServiceStatus,
   cookieForHostname,
   decodeJwtPayload,
@@ -35,47 +36,118 @@ import {
   hostnameFromChallengeUrl,
   hostnameFromLoginUrl,
   hostnameFromWwwAuth,
+  manualLoginCommand,
   newestAccessTokenFile,
   readAccessTokenFromFile,
   ztnaFromBaseURL,
 } from './cloudflare-ztna.mjs'
 
-export const name = 'llm-pi-ai-headers'
+export const name = 'dsh-cf-ztna-helper'
 export const inject = ['llm', 'settings']
 
 const NS = 'llm-pi-ai'
 
-// Kinsman4249 fork: Cloudflare Access cookie injection for a tunnel-backed
-// provider. The token file is read on every request, so a renewed token is
-// picked up without editing configuration or restarting DSH.
+// Kinsman4249 fork: Cloudflare Access cookie injection for tunnel-backed
+// providers. The tunnel provider is discovered from the current settings
+// instead of a hardcoded route: explicit cloudflareAccess.provider wins,
+// otherwise the first configured provider with an Access token, a learned
+// challenge, or a matching loginUrl is selected.
 const ACCESS_DEFAULTS = Object.freeze({
   enabled: true,
-  provider: 'omlx-tunnel',
-  tokenGlob: '~/.cloudflared/inference.ethanantonio.com-*-token',
   cookieName: 'CF_Authorization',
-  loginUrl: 'https://inference.ethanantonio.com',
   acceptEncoding: 'identity',
-  originUrl: 'http://127.0.0.1:8000/v1/models',
 })
 
-function cloudflareAccessOf(config) {
+function providerApi(profile) {
+  return typeof profile?.api === 'string' && profile.api.trim().length > 0 ? profile.api.trim() : 'openai-completions'
+}
+
+function tunnelTargetFor(config, section, overrides) {
+  const providers = section?.providers !== null && typeof section?.providers === 'object' ? section.providers : {}
+  const targetFrom = (provider, baseURL, learned) => {
+    const derived = ztnaFromBaseURL(baseURL)
+    const hostname = learned?.hostname
+      ?? derived?.hostname
+      ?? (overrides.loginUrl !== undefined ? hostnameFromLoginUrl(overrides.loginUrl) : undefined)
+    if (hostname === undefined) return undefined
+    const fromHost = ztnaFromBaseURL(`https://${hostname}`) ?? {
+      hostname,
+      loginUrl: `https://${hostname}`,
+      tokenGlob: `~/.cloudflared/${hostname}-*-token`,
+    }
+    return {
+      provider,
+      baseURL,
+      hostname,
+      loginUrl: overrides.loginUrl ?? learned?.loginUrl ?? fromHost.loginUrl,
+      tokenGlob: overrides.tokenGlob ?? learned?.tokenGlob ?? fromHost.tokenGlob,
+      tunnelEndpoint: baseURL !== undefined ? discoveryListingUrl(baseURL, providerApi(providers[provider])) : undefined,
+    }
+  }
+  if (overrides.provider !== undefined) {
+    const provider = overrides.provider
+    const profile = providers[provider]
+    const baseURL = typeof profile?.baseURL === 'string' && profile.baseURL.trim().length > 0 ? profile.baseURL.trim() : undefined
+    return targetFrom(provider, baseURL, LEARNED_ZTNA.get(provider))
+  }
+  for (const [provider, profile] of Object.entries(providers)) {
+    const baseURL = typeof profile?.baseURL === 'string' && profile.baseURL.trim().length > 0 ? profile.baseURL.trim() : undefined
+    const derived = ztnaFromBaseURL(baseURL)
+    if (derived === undefined) continue
+    const learned = LEARNED_ZTNA.get(provider)
+    const learnedByHostname = LEARNED_ZTNA_HOSTNAMES.has(derived.hostname)
+    const hasToken = newestAccessTokenFile(derived.tokenGlob) !== undefined
+    const matchesLoginUrl = overrides.loginUrl !== undefined && hostnameFromLoginUrl(overrides.loginUrl) === derived.hostname
+    if (learned !== undefined || learnedByHostname || hasToken || matchesLoginUrl) {
+      return targetFrom(provider, baseURL, learned)
+    }
+  }
+  if (overrides.loginUrl !== undefined) {
+    const hostname = hostnameFromLoginUrl(overrides.loginUrl)
+    if (hostname !== undefined) {
+      const fromHost = ztnaFromBaseURL(`https://${hostname}`) ?? {
+        hostname,
+        loginUrl: `https://${hostname}`,
+        tokenGlob: `~/.cloudflared/${hostname}-*-token`,
+      }
+      return {
+        provider: undefined,
+        baseURL: undefined,
+        hostname,
+        loginUrl: overrides.loginUrl,
+        tokenGlob: overrides.tokenGlob ?? fromHost.tokenGlob,
+        tunnelEndpoint: undefined,
+      }
+    }
+  }
+  return undefined
+}
+
+function cloudflareAccessOf(config, section, selectedProvider) {
   const overrides = accessOverrides(config)
   if (!overrides.enabled) return { enabled: false }
+  const selected = typeof selectedProvider === 'string' && selectedProvider.trim().length > 0
+    ? selectedProvider.trim()
+    : undefined
+  const targetOverrides = selected !== undefined ? { ...overrides, provider: selected } : overrides
+  const target = tunnelTargetFor(config, section, targetOverrides)
   return {
     enabled: true,
-    provider: overrides.provider ?? ACCESS_DEFAULTS.provider,
-    tokenGlob: overrides.tokenGlob ?? ACCESS_DEFAULTS.tokenGlob,
+    provider: target?.provider ?? targetOverrides.provider,
+    baseURL: target?.baseURL,
+    hostname: target?.hostname,
+    tokenGlob: target?.tokenGlob,
+    loginUrl: target?.loginUrl,
     cookieName: overrides.cookieName ?? ACCESS_DEFAULTS.cookieName,
-    loginUrl: overrides.loginUrl ?? ACCESS_DEFAULTS.loginUrl,
     acceptEncoding: overrides.acceptEncoding ?? ACCESS_DEFAULTS.acceptEncoding,
-    originUrl: overrides.originUrl ?? ACCESS_DEFAULTS.originUrl,
+    originUrl: overrides.originUrl,
     cloudflaredPath: overrides.cloudflaredPath,
+    tunnelEndpoint: target?.tunnelEndpoint,
   }
 }
 
-// Explicit cloudflareAccess overrides. When a field is omitted, the request
-// path derives it from the provider baseURL (or falls back to the legacy
-// omlx-tunnel defaults so the existing tunnel check keeps working).
+// Explicit cloudflareAccess overrides. Omitted fields are derived from the
+// dynamically selected tunnel provider.
 function accessOverrides(config) {
   const raw = config?.cloudflareAccess
   if (raw === false || raw?.enabled === false) return { enabled: false }
@@ -93,31 +165,38 @@ function accessOverrides(config) {
   }
 }
 
-export function cloudflareAccessCookie(config) {
-  const access = cloudflareAccessOf(config)
+export function cloudflareAccessCookie(config, section) {
+  const access = cloudflareAccessOf(config, section)
   if (!access.enabled) return undefined
+  if (typeof access.tokenGlob !== 'string' || access.tokenGlob.length === 0) {
+    throw new Error('No Cloudflare Access tunnel provider detected; configure a provider baseURL behind Cloudflare Access or set cloudflareAccess.provider')
+  }
+  const loginUrl = access.loginUrl ?? (typeof access.hostname === 'string' ? `https://${access.hostname}` : '')
   const file = newestAccessTokenFile(access.tokenGlob)
   if (file === undefined) {
-    throw new Error(`Cloudflare Access token file not found for pattern "${access.tokenGlob}"; run cloudflared access login ${access.loginUrl}`)
+    throw new Error(`Cloudflare Access token file not found for pattern "${access.tokenGlob}"; run cloudflared access login ${loginUrl}`)
   }
   const token = readAccessTokenFromFile(file)
   let payload
   try {
     payload = decodeJwtPayload(token)
   } catch {
-    throw new Error(`Cloudflare Access token file "${path.basename(file)}" is not a valid JWT; run cloudflared access login ${access.loginUrl}`)
+    throw new Error(`Cloudflare Access token file "${path.basename(file)}" is not a valid JWT; run cloudflared access login ${loginUrl}`)
   }
   const exp = typeof payload.exp === 'number' ? payload.exp : undefined
   if (exp === undefined) {
-    throw new Error(`Cloudflare Access token has no expiry; run cloudflared access login ${access.loginUrl}`)
+    throw new Error(`Cloudflare Access token has no expiry; run cloudflared access login ${loginUrl}`)
   }
   if (exp <= Math.floor(Date.now() / 1000) + 30) {
-    throw new Error(`Cloudflare Access token expired; run cloudflared access login ${access.loginUrl}`)
+    throw new Error(`Cloudflare Access token expired; run cloudflared access login ${loginUrl}`)
   }
   return `${access.cookieName}=${token}`
 }
 
 function accessTokenStatus(access) {
+  if (typeof access.tokenGlob !== 'string' || access.tokenGlob.length === 0) {
+    return { status: 'missing', detail: 'No Cloudflare Access tunnel provider or token glob detected' }
+  }
   const file = newestAccessTokenFile(access.tokenGlob)
   if (file === undefined) {
     return { status: 'missing', detail: `No token file matches ${access.tokenGlob}` }
@@ -158,7 +237,50 @@ async function tunnelMetricsStatus() {
   return { haConnections: undefined, port: undefined }
 }
 
+async function tunnelEndpointStatus(access) {
+  if (typeof access.tunnelEndpoint !== 'string' || access.tunnelEndpoint.length === 0) {
+    return { ok: false, status: 'skipped', detail: 'No configured provider baseURL to probe' }
+  }
+  let cookie
+  if (typeof access.hostname === 'string' && typeof access.tokenGlob === 'string') {
+    try {
+      cookie = cookieForHostname(access.hostname, access.cookieName, access.tokenGlob)
+    } catch {
+      cookie = undefined
+    }
+  }
+  const headers = {
+    accept: 'application/json',
+    'accept-encoding': access.acceptEncoding ?? 'identity',
+  }
+  if (cookie !== undefined) headers.cookie = cookie
+  try {
+    const response = await fetch(access.tunnelEndpoint, {
+      method: 'GET',
+      headers,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(5000),
+    })
+    const challenge = detectCloudflareAccessChallenge(response)
+    discardDiscoveryBody(response)
+    if (challenge !== undefined) {
+      return {
+        ok: false,
+        status: 'attention',
+        detail: `Cloudflare Access challenge (${challenge.kind}) at ${access.tunnelEndpoint}`,
+      }
+    }
+    const ok = response.status === 200 || response.status === 401
+    return { ok, status: ok ? 'ok' : 'attention', detail: `HTTP ${response.status} from ${access.tunnelEndpoint}` }
+  } catch (error) {
+    return { ok: false, status: 'attention', detail: `${access.tunnelEndpoint} unreachable: ${error.message}` }
+  }
+}
+
 async function originStatus(access) {
+  if (typeof access.originUrl !== 'string' || access.originUrl.length === 0) {
+    return { ok: true, status: 'skipped', detail: 'No explicit local origin probe configured' }
+  }
   try {
     const response = await fetch(access.originUrl, { signal: AbortSignal.timeout(5000) })
     const ok = response.status === 200 || response.status === 401
@@ -168,8 +290,8 @@ async function originStatus(access) {
   }
 }
 
-export async function cloudflareTunnelCheck(config) {
-  const access = cloudflareAccessOf(config)
+export async function cloudflareTunnelCheck(config, section, selectedProvider) {
+  const access = cloudflareAccessOf(config, section, selectedProvider)
   if (!access.enabled) {
     return {
       summary: 'needs attention',
@@ -179,13 +301,26 @@ export async function cloudflareTunnelCheck(config) {
     }
   }
 
-  const binary = findCloudflared({ cloudflaredPath: access.cloudflaredPath })
+  const providerDetected = typeof access.provider === 'string' && typeof access.tokenGlob === 'string'
+  const installed = findCloudflared({ cloudflaredPath: access.cloudflaredPath })
+  const cached = cachedCloudflaredPath()
+  const binary = installed ?? cached
+  const binarySource = installed !== undefined ? 'installed' : cached !== undefined ? 'downloaded' : undefined
   const service = cloudflaredServiceStatus()
   const metrics = await tunnelMetricsStatus()
   const token = accessTokenStatus(access)
+  const endpoint = await tunnelEndpointStatus(access)
+  const localChecks = typeof access.originUrl === 'string' && access.originUrl.length > 0
   const origin = await originStatus(access)
   const checks = []
 
+  checks.push({
+    name: 'tunnel provider',
+    status: providerDetected ? 'ok' : 'missing',
+    detail: providerDetected
+      ? `${access.provider} at ${access.baseURL ?? access.loginUrl ?? 'unknown endpoint'}`
+      : 'No configured provider behind Cloudflare Access detected; configure a provider baseURL or set cloudflareAccess.provider',
+  })
   if (binary) {
     let version = ''
     try {
@@ -194,65 +329,90 @@ export async function cloudflareTunnelCheck(config) {
     } catch {
       // Version is optional detail.
     }
-    checks.push({ name: 'cloudflared binary', status: 'ok', detail: `${binary}${version ? ` (${version})` : ''}` })
+    checks.push({
+      name: 'cloudflared binary',
+      status: 'ok',
+      detail: `${binary}${version ? ` (${version})` : ''}${binarySource === 'downloaded' ? ' (verified cache; not on PATH)' : ''}`,
+    })
   } else {
-    checks.push({ name: 'cloudflared binary', status: 'missing', detail: 'cloudflared not found in the platform search paths or PATH' })
+    checks.push({ name: 'cloudflared binary', status: 'missing', detail: 'cloudflared not found in the platform search paths, PATH, or verified cache' })
   }
-  checks.push({ name: 'cloudflared launch agent', status: service.running ? 'ok' : 'attention', detail: service.detail })
+  checks.push({
+    name: 'cloudflared launch agent',
+    status: service.running ? 'ok' : process.platform === 'darwin' ? 'attention' : 'skipped',
+    detail: service.detail,
+  })
   checks.push({
     name: 'tunnel connections',
-    status: metrics.haConnections === undefined ? 'unknown' : metrics.haConnections >= 1 ? 'ok' : 'attention',
+    status: metrics.haConnections === undefined ? (localChecks ? 'attention' : 'unknown') : metrics.haConnections >= 1 ? 'ok' : 'attention',
     detail: metrics.haConnections === undefined
-      ? 'metrics unavailable on 127.0.0.1:20241-20245'
+      ? (localChecks ? 'metrics unavailable on 127.0.0.1:20241-20245' : 'metrics unavailable; not required for remote tunnel endpoint')
       : `${metrics.haConnections} HA connection(s) on metrics port ${metrics.port}`,
   })
   checks.push({ name: 'Access token', status: token.status === 'ok' ? 'ok' : 'attention', detail: token.detail })
-  checks.push({ name: 'local origin', status: origin.ok ? 'ok' : 'attention', detail: origin.detail })
+  checks.push({
+    name: 'tunnel endpoint',
+    status: endpoint.status === 'ok' ? 'ok' : endpoint.status === 'skipped' ? 'skipped' : 'attention',
+    detail: endpoint.detail,
+  })
+  if (localChecks) {
+    checks.push({ name: 'local origin', status: origin.ok ? 'ok' : 'attention', detail: origin.detail })
+  }
 
   const guidance = []
-  if (!binary) {
-    guidance.push('cloudflared is required. Install the official Cloudflare Tunnel client from https://github.com/cloudflare/cloudflared/releases or brew install cloudflared. The verified macOS setup uses /Applications/Cloudflared.app and launch agent com.cloudflare.cloudflared.')
+  if (!providerDetected) {
+    guidance.push('Add a provider whose baseURL is behind Cloudflare Access, or set cloudflareAccess.provider. The first provider with a matching Access token or observed challenge is used automatically.')
   }
-  if (process.platform === 'darwin' && !service.running && binary) {
+  if (!binary) {
+    guidance.push('cloudflared is not installed and no verified cached download was found. The plugin downloads cloudflared automatically on sign-in; install the official Cloudflare Tunnel client from https://github.com/cloudflare/cloudflared/releases or set cloudflareAccess.cloudflaredPath if needed.')
+  }
+  if (localChecks && process.platform === 'darwin' && !service.running && binary) {
     guidance.push('Load or start the Cloudflare Tunnel launch agent com.cloudflare.cloudflared. If it is loaded, restart it with launchctl kickstart -k gui/<uid>/com.cloudflare.cloudflared.')
   }
-  if (metrics.haConnections === undefined) {
+  if (localChecks && metrics.haConnections === undefined) {
     guidance.push('Tunnel metrics are unavailable; make sure cloudflared is running and its metrics server is on 127.0.0.1:20241-20245.')
-  } else if (metrics.haConnections < 1) {
-    guidance.push('Tunnel has zero HA connections; restart com.cloudflare.cloudflared and check ProtonVPN split tunneling / LAN route.')
+  } else if (localChecks && metrics.haConnections < 1) {
+    guidance.push('Tunnel has zero HA connections; restart com.cloudflare.cloudflared and check the network route.')
   }
-  if (token.status !== 'ok') {
-    guidance.push(`Run cloudflared access login ${access.loginUrl} to create or refresh the Access token file.`)
+  if (token.status !== 'ok' && providerDetected) {
+    const loginUrl = access.loginUrl ?? (typeof access.hostname === 'string' ? `https://${access.hostname}` : 'https://HOSTNAME')
+    guidance.push(`Run ${manualLoginCommand(binary, loginUrl)} to create or refresh the Access token file.`)
   }
-  if (!origin.ok) {
-    guidance.push('Local origin is unhealthy; check oMLX is listening on port 8000.')
+  if (endpoint.status !== 'ok' && endpoint.status !== 'skipped') {
+    guidance.push('Tunnel endpoint check failed; confirm the provider baseURL, Cloudflare tunnel, and Access token. An HTTP 401 from the origin is normal without an API key and counts as reachable.')
+  }
+  if (localChecks && !origin.ok) {
+    guidance.push(`Local origin is unhealthy; check the service listening at ${access.originUrl}.`)
   }
 
-  const ready = binary !== undefined && service.running && metrics.haConnections >= 1 && token.status === 'ok' && origin.ok
+  const localOk = !localChecks
+    || (origin.ok && (process.platform !== 'darwin' || service.running) && metrics.haConnections !== undefined && metrics.haConnections >= 1)
+  const ready = providerDetected && binary !== undefined && token.status === 'ok' && endpoint.status === 'ok' && localOk
   return { summary: ready ? 'ready' : 'needs attention', checks, guidance, settings: access }
 }
 
 // -- Cloudflare ZTNA learning + request-path helpers --
 // A provider is treated as ZTNA only when it is the configured override
-// provider (default omlx-tunnel) or when a prior response/request proved it is
-// behind Cloudflare Access. Plain providers never enter either map.
+// provider, the dynamically selected tunnel provider, or when a prior
+// response/request proved it is behind Cloudflare Access. Plain providers
+// never enter either map.
 const LEARNED_ZTNA = new Map()
 const LEARNED_ZTNA_HOSTNAMES = new Set()
 
 function ztnaTargetFor({ provider, baseURL, section, config }) {
-  const access = cloudflareAccessOf(config)
+  const access = cloudflareAccessOf(config, section)
   if (!access.enabled) return undefined
   const overrides = accessOverrides(config)
   const providerBaseURL = baseURL ?? section?.providers?.[provider]?.baseURL
   const fromBase = ztnaFromBaseURL(providerBaseURL)
   const learned = LEARNED_ZTNA.get(provider)
-  const isOverrideProvider = provider === access.provider
+  const isOverrideProvider = provider !== undefined && provider === access.provider
   const learnedByHostname = fromBase !== undefined && LEARNED_ZTNA_HOSTNAMES.has(fromBase.hostname)
   if (!isOverrideProvider && learned === undefined && !learnedByHostname) return undefined
 
   let hostname = learned?.hostname ?? fromBase?.hostname
   if (hostname === undefined && isOverrideProvider) {
-    hostname = hostnameFromLoginUrl(overrides.loginUrl ?? access.loginUrl)
+    hostname = access.hostname ?? hostnameFromLoginUrl(overrides.loginUrl ?? access.loginUrl)
   }
   if (hostname === undefined) return undefined
 
@@ -263,10 +423,10 @@ function ztnaTargetFor({ provider, baseURL, section, config }) {
   }
   const loginUrl = isOverrideProvider && overrides.loginUrl !== undefined
     ? overrides.loginUrl
-    : learned?.loginUrl ?? derived.loginUrl
+    : learned?.loginUrl ?? access.loginUrl ?? derived.loginUrl
   const tokenGlob = isOverrideProvider && overrides.tokenGlob !== undefined
     ? overrides.tokenGlob
-    : learned?.tokenGlob ?? derived.tokenGlob
+    : learned?.tokenGlob ?? access.tokenGlob ?? derived.tokenGlob
   return {
     hostname,
     loginUrl,
@@ -277,10 +437,10 @@ function ztnaTargetFor({ provider, baseURL, section, config }) {
   }
 }
 
-function learnZtnaTarget({ provider, challenge, baseURL, config }) {
-  const access = cloudflareAccessOf(config)
+function learnZtnaTarget({ provider, challenge, baseURL, section, config }) {
+  const access = cloudflareAccessOf(config, section)
   if (!access.enabled) return undefined
-  const isOverrideProvider = provider === access.provider
+  const isOverrideProvider = provider !== undefined && provider === access.provider
   const hostname = challenge?.hostname
     ?? ztnaFromBaseURL(baseURL)?.hostname
     ?? hostnameFromChallengeUrl(challenge?.location)
@@ -308,6 +468,373 @@ function cloudflareSignInRequired(hostname, loginUrl, reason) {
   )
 }
 
+// -- Cloudflare-aware model discovery --
+// The Models page "Fetch available models" button calls the server-side
+// llm.discoverModels seam. That seam fetches /models directly, without the
+// llm-pi-ai/request-headers hook, so it never gets the Cloudflare cookie and
+// reports a bare "did not answer with JSON" on an Access login page. Wrapping
+// the runtime method here keeps app.asar untouched while giving ZTNA
+// endpoints the same cookie, challenge detection, and browser sign-in flow.
+const LISTABLE_DISCOVERY_PROTOCOLS = new Set([
+  'anthropic-messages',
+  'google-generative-ai',
+  'openai-completions',
+  'openai-responses',
+])
+const DISCOVERY_MAX_BYTES = 4 * 1024 * 1024
+const DISCOVERY_ANTHROPIC_VERSION = '2023-06-01'
+const WRAPPED_LLM_DISCOVERY = new WeakSet()
+const DISCOVERY_WRAPPER_MARK = Symbol('dsh-cf-ztna-helper-discovery-wrapper')
+
+function discoveryListingUrl(baseURL, api) {
+  const base = baseURL.trim().replace(/\/+$/, '')
+  if (api === 'google-generative-ai') return `${base}/models?pageSize=1000`
+  if (api !== 'anthropic-messages') return `${base}/models`
+  const root = base.endsWith('/v1') ? base.slice(0, -3) : base
+  return `${root}/v1/models?limit=1000`
+}
+
+function discoveryCapacity(...candidates) {
+  for (const candidate of candidates) {
+    if (typeof candidate === 'number' && Number.isInteger(candidate) && candidate > 0) return candidate
+  }
+  return undefined
+}
+
+function discoveryLabel(...candidates) {
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.length > 0) return candidate
+  }
+  return undefined
+}
+
+function readDiscoveredModels(body, api) {
+  const seen = new Set()
+  const models = []
+  const push = (model) => {
+    if (typeof model.id !== 'string' || model.id.length === 0 || seen.has(model.id)) return
+    seen.add(model.id)
+    models.push(model)
+  }
+  if (api === 'google-generative-ai') {
+    const listed = body?.models
+    if (!Array.isArray(listed)) {
+      throw new Error('the endpoint\'s model listing has no "models" array; enter this provider\'s models by hand')
+    }
+    for (const raw of listed) {
+      const entry = raw !== null && typeof raw === 'object' ? raw : null
+      const methods = entry?.supportedGenerationMethods
+      if (Array.isArray(methods) && !methods.includes('generateContent')) continue
+      const id = discoveryLabel(entry?.name)?.replace(/^models\//, '')
+      if (id === undefined || id.length === 0) continue
+      const contextWindow = discoveryCapacity(entry?.inputTokenLimit)
+      const maxTokens = discoveryCapacity(entry?.outputTokenLimit)
+      push({
+        id,
+        name: discoveryLabel(entry?.displayName) ?? id,
+        ...contextWindow === undefined ? {} : { contextWindow },
+        ...maxTokens === undefined ? {} : { maxTokens },
+      })
+    }
+    return models
+  }
+  const data = body?.data
+  let listed
+  if (Array.isArray(data)) {
+    listed = data.map(raw => ({ raw }))
+  } else {
+    const map = body?.models
+    if (map === null || typeof map !== 'object' || Array.isArray(map)) {
+      throw new Error(
+        'the endpoint\'s model listing has neither a "data" array nor a "models" object; '
+        + 'enter this provider\'s models by hand',
+      )
+    }
+    listed = Object.entries(map)
+      .filter(([, raw]) => raw !== null && typeof raw === 'object' && !Array.isArray(raw))
+      .map(([key, raw]) => ({ key, raw }))
+  }
+  for (const { key, raw } of listed) {
+    const entry = raw !== null && typeof raw === 'object' ? raw : null
+    const id = discoveryLabel(key, entry?.id)
+    if (id === undefined) continue
+    const name = discoveryLabel(entry?.name, entry?.display_name, entry?.displayName) ?? id
+    const contextWindow = discoveryCapacity(
+      entry?.contextWindow,
+      entry?.context_window,
+      entry?.context_length,
+      entry?.max_input_tokens,
+      entry?.limit?.context,
+    )
+    const maxTokens = discoveryCapacity(
+      entry?.maxOutputTokens,
+      entry?.max_output_tokens,
+      entry?.maxTokens,
+      entry?.max_tokens,
+      entry?.limit?.output,
+      entry?.top_provider?.max_completion_tokens,
+    )
+    push({
+      id,
+      name,
+      ...contextWindow === undefined ? {} : { contextWindow },
+      ...maxTokens === undefined ? {} : { maxTokens },
+    })
+  }
+  return models
+}
+
+function discoveryHeaders(api, cookie, acceptEncoding, apiKey) {
+  const headers = new Headers()
+  headers.set('accept', 'application/json')
+  headers.set('cookie', cookie)
+  headers.set('accept-encoding', acceptEncoding)
+  if (api === 'anthropic-messages') {
+    headers.set('anthropic-version', DISCOVERY_ANTHROPIC_VERSION)
+    if (apiKey !== undefined) headers.set('x-api-key', apiKey)
+  } else if (api === 'google-generative-ai') {
+    if (apiKey !== undefined) headers.set('x-goog-api-key', apiKey)
+  } else if (apiKey !== undefined) {
+    headers.set('authorization', `Bearer ${apiKey}`)
+  }
+  return headers
+}
+
+async function resolveDiscoveryApiKey(ctx, settings, request) {
+  const typed = typeof request.apiKey === 'string' && request.apiKey.trim().length > 0
+    ? request.apiKey.trim()
+    : undefined
+  if (typed !== undefined) return typed
+  const provider = request.provider
+  const profile = provider !== undefined ? readSection(settings)?.providers?.[provider] : undefined
+  const ref = typeof profile?.apiKeyEnv === 'string' && profile.apiKeyEnv.length > 0
+    ? profile.apiKeyEnv
+    : undefined
+  if (ref === undefined) return undefined
+  try {
+    const credentials = typeof ctx?.get === 'function' ? ctx.get('credentials') : undefined
+    const hit = credentials !== undefined ? (await credentials.resolve(ref))?.value : undefined
+    if (typeof hit === 'string' && hit.trim().length > 0) return hit.trim()
+  } catch {
+    // Fall through to the environment fallback.
+  }
+  const envValue = process.env[ref]
+  if (typeof envValue === 'string' && envValue.trim().length > 0) return envValue.trim()
+  return undefined
+}
+
+async function readDiscoveryText(response, url) {
+  const declared = Number(
+    typeof response.headers?.get === 'function' ? (response.headers.get('content-length') ?? Number.NaN) : Number.NaN,
+  )
+  if (Number.isFinite(declared) && declared > DISCOVERY_MAX_BYTES) {
+    throw new Error(`${url} answered with more than ${DISCOVERY_MAX_BYTES} bytes`)
+  }
+  const text = await response.text()
+  if (Buffer.byteLength(text, 'utf8') > DISCOVERY_MAX_BYTES) {
+    throw new Error(`${url} answered with more than ${DISCOVERY_MAX_BYTES} bytes`)
+  }
+  return text
+}
+
+function discardDiscoveryBody(response) {
+  try {
+    const cancel = response?.body?.cancel
+    if (typeof cancel === 'function') {
+      const result = cancel.call(response.body)
+      if (result !== undefined && result !== null && typeof result.catch === 'function') result.catch(() => {})
+    }
+  } catch {
+    // Best effort; the response is already being rejected.
+  }
+}
+
+async function startDiscoveryCloudflareLogin(target, logger) {
+  try {
+    return await ensureCloudflareLogin({
+      hostname: target.hostname,
+      loginUrl: target.loginUrl,
+      cloudflaredPath: target.cloudflaredPath,
+      logger,
+    })
+  } catch (error) {
+    return { ok: false, code: 'spawn-error', message: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+function cloudflareDiscoverySignInError(target, login, reason) {
+  const detail = typeof reason === 'string' && reason.length > 0 ? ` (${reason})` : ''
+  const manual = manualLoginCommand(login?.binary, target.loginUrl)
+  if (login?.ok) {
+    const download = login?.binarySource === 'downloaded' && typeof login?.binary === 'string'
+      ? ` cloudflared was not found on PATH or in the known install locations; the plugin downloaded it to ${login.binary}.`
+      : ''
+    const browserNote = typeof login?.browserNote === 'string' && login.browserNote.length > 0
+      ? ` ${login.browserNote}`
+      : ''
+    return new Error(
+      `Cloudflare Access sign-in required for "${target.hostname}"${detail}. ` +
+      `A browser sign-in is running or was started; finish signing in, then retry Fetch available models.` +
+      `${download}${browserNote} ` +
+      `If no browser opened, run: ${manual}`,
+    )
+  }
+  const failure = login?.message ?? login?.code ?? 'cloudflared could not be started'
+  return new Error(
+    `Cloudflare Access sign-in required for "${target.hostname}"${detail}, ` +
+    `but the browser sign-in could not be started: ${failure}. ` +
+    `Install cloudflared or set cloudflareAccess.cloudflaredPath, or run: ${manual}`,
+  )
+}
+
+async function probeZtnaDiscovery({ ctx, settings, logger, config, request, baseURL, target, signal }) {
+  const api = request.api ?? 'openai-completions'
+  let cookie
+  try {
+    cookie = cookieForHostname(target.hostname, target.cookieName, target.tokenGlob)
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    const login = await startDiscoveryCloudflareLogin(target, logger)
+    throw cloudflareDiscoverySignInError(target, login, reason)
+  }
+  const url = discoveryListingUrl(baseURL, api)
+  const apiKey = await resolveDiscoveryApiKey(ctx, settings, request)
+  const headers = discoveryHeaders(api, cookie, target.acceptEncoding ?? 'identity', apiKey)
+  let response
+  try {
+    response = await fetch(url, {
+      method: 'GET',
+      headers,
+      redirect: 'manual',
+      ...(signal === undefined ? {} : { signal }),
+    })
+  } catch (error) {
+    if (signal?.aborted) throw new Error('model discovery aborted by caller')
+    throw new Error(`could not reach ${url}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  const challenge = detectCloudflareAccessChallenge(response)
+  if (challenge !== undefined) {
+    discardDiscoveryBody(response)
+    const section = readSection(settings)
+    const learned = learnZtnaTarget({ provider: request.provider, challenge, baseURL, section, config })
+    const access = cloudflareAccessOf(config, section)
+    const nextTarget = (learned !== undefined
+      ? ztnaTargetFor({ provider: request.provider, baseURL, section, config })
+      : undefined)
+      ?? {
+        ...target,
+        ...(learned ?? {}),
+        cookieName: access.cookieName,
+        cloudflaredPath: access.cloudflaredPath,
+        acceptEncoding: access.acceptEncoding,
+      }
+    const login = await startDiscoveryCloudflareLogin(nextTarget, logger)
+    throw cloudflareDiscoverySignInError(nextTarget, login, `challenge ${challenge.kind}`)
+  }
+  if (!response.ok) {
+    discardDiscoveryBody(response)
+    const suffix = response.status === 401 || response.status === 403 ? '; check the API key' : ''
+    throw new Error(`${url} answered ${response.status}${suffix}`)
+  }
+  const text = await readDiscoveryText(response, url)
+  let body
+  try {
+    body = JSON.parse(text)
+  } catch {
+    const contentType = typeof response.headers?.get === 'function' ? (response.headers.get('content-type') ?? '') : ''
+    const details = [`HTTP ${response.status}`, contentType.length > 0 ? `content-type "${contentType}"` : undefined]
+      .filter(part => part !== undefined)
+      .join(', ')
+    const htmlHint = /html/i.test(contentType)
+      ? ` The reply looks like an HTML page; if this endpoint is behind Cloudflare Access, sign in first: cloudflared access login ${target.loginUrl}`
+      : ''
+    throw new Error(`${url} did not answer with JSON (${details}).${htmlHint}`)
+  }
+  return readDiscoveredModels(body, api)
+}
+
+async function probeDiscoveryChallenge({ settings, logger, config, request, baseURL, signal }) {
+  const api = request.api ?? 'openai-completions'
+  if (!LISTABLE_DISCOVERY_PROTOCOLS.has(api)) return undefined
+  const url = discoveryListingUrl(baseURL, api)
+  let response
+  try {
+    response = await fetch(url, {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+      redirect: 'manual',
+      ...(signal === undefined ? {} : { signal }),
+    })
+  } catch {
+    return undefined
+  }
+  const challenge = detectCloudflareAccessChallenge(response)
+  if (challenge === undefined) {
+    discardDiscoveryBody(response)
+    return undefined
+  }
+  discardDiscoveryBody(response)
+  const section = readSection(settings)
+  const learned = learnZtnaTarget({ provider: request.provider, challenge, baseURL, section, config })
+  if (learned === undefined) {
+    return new Error(
+      `Cloudflare Access challenge detected for ${url} (${challenge.kind}), ` +
+      `but the protected hostname could not be derived. Run: cloudflared access login <loginUrl>`,
+    )
+  }
+  const access = cloudflareAccessOf(config, section)
+  const target = ztnaTargetFor({ provider: request.provider, baseURL, section, config })
+    ?? { ...learned, cookieName: access.cookieName, cloudflaredPath: access.cloudflaredPath, acceptEncoding: access.acceptEncoding }
+  const login = await startDiscoveryCloudflareLogin(target, logger)
+  return cloudflareDiscoverySignInError(target, login, `challenge ${challenge.kind}`)
+}
+
+function wrapModelDiscovery(ctx, settings, logger, config) {
+  const llm = ctx?.llm
+  if (llm === undefined || llm === null || typeof llm.discoverModels !== 'function') return
+  if (WRAPPED_LLM_DISCOVERY.has(llm)) return
+  WRAPPED_LLM_DISCOVERY.add(llm)
+  const original = llm.discoverModels
+  const wrapped = async (settingsNs, request, signal) => {
+    if (settingsNs !== NS || request === null || typeof request !== 'object') {
+      return original.call(llm, settingsNs, request, signal)
+    }
+    const section = readSection(settings)
+    const access = cloudflareAccessOf(config, section)
+    if (!access.enabled) return original.call(llm, settingsNs, request, signal)
+    const baseURL = typeof request.baseURL === 'string' && request.baseURL.trim().length > 0
+      ? request.baseURL.trim()
+      : undefined
+    const api = request.api ?? 'openai-completions'
+    const target = baseURL !== undefined && LISTABLE_DISCOVERY_PROTOCOLS.has(api)
+      ? ztnaTargetFor({ provider: request.provider, baseURL, section, config })
+      : undefined
+    if (target !== undefined) {
+      return probeZtnaDiscovery({ ctx, settings, logger, config, request, baseURL, target, signal })
+    }
+    try {
+      return await original.call(llm, settingsNs, request, signal)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (baseURL !== undefined && /did not answer with JSON|answered (?:401|403)/.test(message)) {
+        const challengeError = await probeDiscoveryChallenge({ settings, logger, config, request, baseURL, signal })
+        if (challengeError !== undefined) throw challengeError
+      }
+      throw error
+    }
+  }
+  wrapped[DISCOVERY_WRAPPER_MARK] = original
+  llm.discoverModels = wrapped
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => {
+      if (llm.discoverModels === wrapped || llm.discoverModels?.[DISCOVERY_WRAPPER_MARK] === original) {
+        llm.discoverModels = original
+        WRAPPED_LLM_DISCOVERY.delete(llm)
+      }
+    }, 'dsh-cf-ztna-helper: Cloudflare-aware model discovery')
+  }
+}
+
 /**
  * Wrap the fetch handed to pi-ai so every HTTP response is inspected for the
  * two Cloudflare markers, in both redirect modes:
@@ -316,15 +843,16 @@ function cloudflareSignInRequired(hostname, loginUrl, reason) {
  *   response.url reveals the challenge.
  * Plain endpoints never emit these markers and pass through untouched.
  */
-function observingFetch(baseFetch, { provider, baseURL, config, logger }) {
+function observingFetch(baseFetch, { provider, baseURL, config, settings, logger }) {
   const underlying = typeof baseFetch === 'function' ? baseFetch : globalThis.fetch
   return async (input, init) => {
     const response = await underlying(input, init)
-    const access = cloudflareAccessOf(config)
+    const section = settings !== undefined ? readSection(settings) : undefined
+    const access = cloudflareAccessOf(config, section)
     if (!access.enabled) return response
     const challenge = detectCloudflareAccessChallenge(response)
     if (challenge === undefined) return response
-    const learned = learnZtnaTarget({ provider, challenge, baseURL, config })
+    const learned = learnZtnaTarget({ provider, challenge, baseURL, section, config })
     if (learned !== undefined) {
       ensureCloudflareLogin({
         hostname: learned.hostname,
@@ -351,8 +879,8 @@ function observingFetch(baseFetch, { provider, baseURL, config, logger }) {
  * fire-and-forget login, and records the hostname as learned ZTNA evidence so
  * the next request knows to inject the cookie.
  */
-async function startCloudflareLogin({ config, logger, baseURL, options = {} }) {
-  const access = cloudflareAccessOf(config)
+async function startCloudflareLogin({ config, section, logger, baseURL, options = {} }) {
+  const access = cloudflareAccessOf(config, section)
   if (!access.enabled) {
     return { ok: false, code: 'disabled', message: 'cloudflareAccess.enabled is false' }
   }
@@ -713,7 +1241,7 @@ function wrapSnapshot(snapshot, settings, logger, config) {
       ...(options ?? {}),
       // Observe every pi-ai HTTP response for Cloudflare Access markers, even
       // for providers with no UA/keyPool. Plain endpoints never emit them.
-      fetch: observingFetch(options?.fetch, { provider, baseURL: model?.baseUrl, config, logger }),
+      fetch: observingFetch(options?.fetch, { provider, baseURL: model?.baseUrl, config, settings, logger }),
       ...(hasUA || hasKeyPool ? {
         transformHeaders: async (headers) => {
           const result = { ...(headers ?? {}) }
@@ -741,12 +1269,12 @@ function wrapSnapshot(snapshot, settings, logger, config) {
           const entry = rotator.stats[picked.index]
           const until = entry?.cooldownUntil !== undefined ? new Date(entry.cooldownUntil).toISOString() : 'cooldown expires'
           logger?.warn(
-            `llm-pi-ai-headers: key #${picked.index + 1} (${maskKey(picked.value)}) on "${provider}" hit QUOTA — ` +
+            `dsh-cf-ztna-helper: key #${picked.index + 1} (${maskKey(picked.value)}) on "${provider}" hit QUOTA — ` +
             `parked until ${until} and will rejoin the pool automatically`,
           )
         } else if (KEY_SUSPECT_CODES.has(code)) {
           logger?.warn(
-            `llm-pi-ai-headers: key #${picked.index + 1} (${maskKey(picked.value)}) on "${provider}" ` +
+            `dsh-cf-ztna-helper: key #${picked.index + 1} (${maskKey(picked.value)}) on "${provider}" ` +
             `failed with ${code} — check/replace this key in the key pool`,
           )
         }
@@ -774,7 +1302,7 @@ function wrapAdapter(adapter, settings, logger, config) {
 // 与旧版相同：loopback-only 的 describe/mutate 端点，让浏览器分节读写官方
 // `llm-pi-ai` settings namespace（headers / retryPolicy），无需打官方客户端
 // bundle 补丁。
-const BRIDGE_PREFIX = '/api/dsh-llm-pi-ai-headers'
+const BRIDGE_PREFIX = '/api/dsh-cf-ztna-helper'
 const MAX_JSON_BODY_BYTES = 128 * 1024
 
 function isLoopbackRequest(request) {
@@ -842,7 +1370,7 @@ function makeBridgeRoutes(settings, config, logger) {
       .map(descriptor => String(descriptor.ns))
 
   const handlers = {
-    async describe() {
+    async describe(selectedProvider) {
       try {
         const descriptors = settings.describe({ redactSecrets: true })
         return {
@@ -854,7 +1382,7 @@ function makeBridgeRoutes(settings, config, logger) {
               .map(toView),
             writable: settings.writable !== false,
             keyHealth: keyHealthSnapshot(readSection(settings)),
-            cloudflareAccess: cloudflareAccessOf(config),
+            cloudflareAccess: cloudflareAccessOf(config, readSection(settings), selectedProvider),
           },
         }
       } catch (error) {
@@ -893,7 +1421,7 @@ function makeBridgeRoutes(settings, config, logger) {
       const baseURL = typeof payload.baseURL === 'string' && payload.baseURL.trim().length > 0
         ? payload.baseURL.trim()
         : undefined
-      return startCloudflareLogin({ config, logger, baseURL })
+      return startCloudflareLogin({ config, section: readSection(settings), logger, baseURL })
     },
   }
 
@@ -915,7 +1443,15 @@ function makeBridgeRoutes(settings, config, logger) {
       path: `${BRIDGE_PREFIX}/describe`,
       handler: async (req, res) => {
         if (!guard(req, res)) return
-        writeJson(res, 200, await handlers.describe())
+        const body = await readJsonBody(req)
+        if (body === undefined) {
+          writeJson(res, 400, { ok: false, code: 'settings-rejected', message: 'malformed JSON body' })
+          return
+        }
+        const provider = body !== null && typeof body === 'object' && typeof body.provider === 'string' && body.provider.trim().length > 0
+          ? body.provider.trim()
+          : undefined
+        writeJson(res, 200, await handlers.describe(provider))
       },
     },
     {
@@ -936,8 +1472,16 @@ function makeBridgeRoutes(settings, config, logger) {
       path: `${BRIDGE_PREFIX}/cloudflare-check`,
       handler: async (req, res) => {
         if (!guard(req, res)) return
+        const body = await readJsonBody(req)
+        if (body === undefined) {
+          writeJson(res, 400, { ok: false, code: 'settings-rejected', message: 'malformed JSON body' })
+          return
+        }
+        const provider = body !== null && typeof body === 'object' && typeof body.provider === 'string' && body.provider.trim().length > 0
+          ? body.provider.trim()
+          : undefined
         try {
-          writeJson(res, 200, { ok: true, value: await cloudflareTunnelCheck(config) })
+          writeJson(res, 200, { ok: true, value: await cloudflareTunnelCheck(config, readSection(settings), provider) })
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           writeJson(res, 200, { ok: false, code: 'internal', message })
@@ -1001,7 +1545,7 @@ export function apply(ctx, config = {}) {
   scan()
   ctx.on('llm/adapters-updated', scan)
 
-  const access = cloudflareAccessOf(config)
+  const access = cloudflareAccessOf(config, readSection(ctx.settings))
   if (access.enabled) {
     ctx.on('llm-pi-ai/request-headers', (request, headers, next) => {
       const target = ztnaTargetFor({
@@ -1033,6 +1577,10 @@ export function apply(ctx, config = {}) {
       headers.set('accept-encoding', target.acceptEncoding)
       return next()
     })
+    // The Models page probe uses the runtime's discovery method, not the
+    // request-headers hook. Wrap it for ZTNA endpoints so it sends the cookie
+    // and starts browser sign-in with an actionable error.
+    wrapModelDiscovery(ctx, ctx.settings, ctx.logger, config)
   }
 
   // Optional in-process capability for other plugins (pollmodels). Optional and
@@ -1044,11 +1592,11 @@ export function apply(ctx, config = {}) {
     ensureLogin: async (request = {}) => {
       const payload = request !== null && typeof request === 'object' ? request : {}
       const { baseURL, ...options } = payload
-      return startCloudflareLogin({ config, logger: ctx.logger, baseURL, options })
+      return startCloudflareLogin({ config, section: readSection(ctx.settings), logger: ctx.logger, baseURL, options })
     },
   }
   if (typeof ctx.effect === 'function' && typeof ctx.provide === 'function') {
-    ctx.effect(() => ctx.provide('llmPiAiHeadersCloudflare', cloudflareService), 'llm-pi-ai-headers: Cloudflare Access service')
+    ctx.effect(() => ctx.provide('llmPiAiHeadersCloudflare', cloudflareService), 'dsh-cf-ztna-helper: Cloudflare Access service')
   }
 
   // settings 有任何写入（headers/keyPool 编辑、模型页保存）就丢掉分节缓存，
@@ -1063,9 +1611,13 @@ export function apply(ctx, config = {}) {
       return () => {
         for (const dispose of disposers) dispose()
       }
-    }, 'llm-pi-ai-headers: settings bridge')
+    }, 'dsh-cf-ztna-helper: settings bridge')
   })
 
-  ctx.logger.info('llm-pi-ai-headers: UA/header injector active (official llm-pi-ai adapter kept)' +
-    (access.enabled ? `; Cloudflare Access cookie for "${access.provider}" (auto ZTNA sign-in)` : ''))
+  ctx.logger.info('dsh-cf-ztna-helper: UA/header injector active (official llm-pi-ai adapter kept)' +
+    (access.enabled
+      ? access.provider
+        ? `; Cloudflare Access cookie for "${access.provider}" (auto ZTNA sign-in)`
+        : '; Cloudflare Access enabled (no tunnel provider detected yet)'
+      : ''))
 }

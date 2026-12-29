@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * dsh-llm-pi-ai-headers — installer
+ * dsh-cf-ztna-helper — installer
  *
  * Installs the replacement `llm-pi-ai` adapter plugin and patches the
  * Models-page client bundle so per-provider request headers can be edited
@@ -242,9 +242,9 @@ async function patchCordis(args) {
 
 async function main() {
   const args = parseArgs()
-  console.log(`dsh-llm-pi-ai-headers installer\n  home: ${args.home}`)
+  console.log(`dsh-cf-ztna-helper installer\n  home: ${args.home}`)
   console.log('  NOTE: new installs should prefer the standard dsh plugin flow')
-  console.log('  (dsh plugin --profile web add @Kinsman4249/dsh-llm-pi-ai-headers) - it does not')
+  console.log('  (dsh plugin --profile web add @Kinsman4249/dsh-cf-ztna-helper) - it does not')
   console.log('  patch the official client bundle and survives dsh upgrades.')
   console.log('  This legacy installer is kept for existing patch-based setups.\n')
 

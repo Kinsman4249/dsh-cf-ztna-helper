@@ -1,4 +1,4 @@
-# bootstrap.ps1 - Windows one-command setup for @Kinsman4249/dsh-llm-pi-ai-headers.
+# bootstrap.ps1 - Windows one-command setup for @Kinsman4249/dsh-cf-ztna-helper.
 #
 # What it does:
 #   1. Detects the Windows architecture.

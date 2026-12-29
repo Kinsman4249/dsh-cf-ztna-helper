@@ -1,5 +1,5 @@
 #!/bin/sh
-# bootstrap.sh - macOS/Linux one-command setup for @Kinsman4249/dsh-llm-pi-ai-headers.
+# bootstrap.sh - macOS/Linux one-command setup for @Kinsman4249/dsh-cf-ztna-helper.
 #
 # What it does:
 #   1. Detects the OS and architecture.

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * dsh-llm-pi-ai-headers — uninstaller
+ * dsh-cf-ztna-helper — uninstaller
  *
  * Reverts everything install.mjs touched:
  *   - restores the original client bundle from <bundle>.dsh-zen.bak
@@ -103,7 +103,7 @@ async function purgePlugin(args) {
 
 async function main() {
   const args = parseArgs()
-  console.log(`dsh-llm-pi-ai-headers uninstaller\n  home: ${args.home}`)
+  console.log(`dsh-cf-ztna-helper uninstaller\n  home: ${args.home}`)
   await restoreClient(args)
   await revertCordis(args)
   await purgePlugin(args)

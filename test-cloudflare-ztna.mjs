@@ -14,6 +14,7 @@ import {
   CLOUDFLARED_ASSETS,
   CLOUDFLARED_DOWNLOAD_BASE,
   CLOUDFLARED_VERSION,
+  cachedCloudflaredPath,
   cloudflaredAssetFor,
   cloudflaredServiceStatus,
   cookieForHostname,
@@ -22,11 +23,14 @@ import {
   ensureCloudflareLogin,
   extractCloudflaredFromTgz,
   findCloudflared,
+  loginEnvironment,
+  manualLoginCommand,
+  resolveCloudflaredInfo,
   sha256Hex,
   verifySha256,
   ztnaFromBaseURL,
 } from './plugin/cloudflare-ztna.mjs'
-import { apply } from './plugin/llm-pi-ai.mjs'
+import { apply, cloudflareTunnelCheck } from './plugin/llm-pi-ai.mjs'
 
 // -- helpers --
 function tempDir(t) {
@@ -491,6 +495,80 @@ test('findCloudflared is platform-aware and accepts injected existsSync/probe', 
   assert.deepEqual(seenPlatforms, ['linux'])
 })
 
+test('resolveCloudflaredInfo distinguishes an installed binary from the verified cache', async (t) => {
+  const installed = await resolveCloudflaredInfo({
+    cloudflaredPath: '/fake/cloudflared',
+    platform: 'linux',
+    existsSync: (candidate) => candidate === '/fake/cloudflared',
+    probe: () => undefined,
+    autoDownload: false,
+  })
+  assert.deepEqual(installed, { path: '/fake/cloudflared', source: 'installed' })
+
+  const dir = tempDir(t)
+  const cacheDir = path.join(dir, 'cache')
+  const asset = cloudflaredAssetFor('linux', 'x64')
+  fs.mkdirSync(cacheDir, { recursive: true })
+  fs.writeFileSync(path.join(cacheDir, 'cloudflared'), 'fake-cached-binary')
+  fs.writeFileSync(path.join(cacheDir, '.verified'), `${asset.sha256}\n`)
+  const downloaded = await resolveCloudflaredInfo({
+    platform: 'linux',
+    arch: 'x64',
+    cacheDir,
+    existsSync: () => false,
+    probe: () => undefined,
+  })
+  assert.deepEqual(downloaded, { path: path.join(cacheDir, 'cloudflared'), source: 'downloaded' })
+})
+
+test('loginEnvironment repairs an invalid BROWSER and leaves valid or empty values alone', () => {
+  const fakeSpawnSync = (command, args) => {
+    const candidate = args[args.length - 1]
+    if (candidate === 'brave') return { status: 0, stdout: '/usr/sbin/brave\n' }
+    return { status: 1, stdout: '' }
+  }
+  const repaired = loginEnvironment({
+    env: { BROWSER: 'cachy-browser' },
+    platform: 'linux',
+    spawnSync: fakeSpawnSync,
+  })
+  assert.equal(repaired.env.BROWSER, '/usr/sbin/brave')
+  assert.match(repaired.note, /BROWSER "cachy-browser" is not executable/)
+
+  const valid = loginEnvironment({
+    env: { BROWSER: 'firefox' },
+    platform: 'linux',
+    spawnSync: (command, args) => args[args.length - 1] === 'firefox'
+      ? { status: 0, stdout: '/usr/bin/firefox\n' }
+      : { status: 1, stdout: '' },
+  })
+  assert.equal(valid.env.BROWSER, 'firefox')
+  assert.equal(valid.note, undefined)
+
+  const empty = loginEnvironment({
+    env: {},
+    platform: 'linux',
+    spawnSync: fakeSpawnSync,
+  })
+  assert.equal(empty.env.BROWSER, undefined)
+  assert.equal(empty.note, undefined)
+
+  const mac = loginEnvironment({
+    env: { BROWSER: 'cachy-browser' },
+    platform: 'darwin',
+    spawnSync: () => { throw new Error('should not probe on macOS') },
+  })
+  assert.equal(mac.env.BROWSER, 'cachy-browser')
+})
+
+test('manualLoginCommand uses the resolved binary path', () => {
+  assert.equal(
+    manualLoginCommand('/home/tester/.dsh/cache/cloudflared/2026.12.2/cloudflared', 'https://host.example.test'),
+    '/home/tester/.dsh/cache/cloudflared/2026.12.2/cloudflared access login https://host.example.test',
+  )
+  assert.equal(manualLoginCommand('cloudflared', 'https://host.example.test'), 'cloudflared access login https://host.example.test')
+})
+
 test('cloudflaredServiceStatus is guarded off-macOS and parses launchctl output on macOS', () => {
   let spawned = 0
   const linux = cloudflaredServiceStatus({
@@ -636,6 +714,161 @@ test('ensureCloudflareLogin: no-cloudflared, spawn-error, timeout, and spawn err
   const spawnEventError = await errored.completion
   assert.equal(spawnEventError.ok, false)
   assert.equal(spawnEventError.code, 'spawn-error')
+})
+
+test('ensureCloudflareLogin repairs an invalid BROWSER in the spawned child environment', async () => {
+  const host = 'browser-login.example.test'
+  const child = fakeChild()
+  const fake = makeFakeSpawn([child])
+  const logger = makeLogger()
+  const result = await ensureCloudflareLogin({
+    hostname: host,
+    loginUrl: `https://${host}`,
+    cloudflaredPath: '/fake/cloudflared',
+    spawn: fake.spawn,
+    existsSync: () => true,
+    autoDownload: false,
+    env: { BROWSER: 'cachy-browser' },
+    platform: 'linux',
+    spawnSync: (command, args) => args[args.length - 1] === 'brave'
+      ? { status: 0, stdout: '/usr/sbin/brave\n' }
+      : { status: 1, stdout: '' },
+    logger,
+  })
+  assert.equal(result.code, 'login-started')
+  assert.equal(result.binary, '/fake/cloudflared')
+  assert.equal(result.binarySource, 'installed')
+  assert.equal(fake.calls[0].options.env.BROWSER, '/usr/sbin/brave')
+  assert.match(result.browserNote, /BROWSER "cachy-browser" is not executable/)
+  assert.match(result.message, /BROWSER "cachy-browser" is not executable/)
+  assert.ok(logger.warnMessages.some((message) => message.includes('BROWSER "cachy-browser"')))
+  child.emit('exit', 0, null)
+})
+
+test('ensureCloudflareLogin reports the downloaded binary path when cloudflared is not installed', async (t) => {
+  const dir = tempDir(t)
+  const cacheDir = path.join(dir, 'cache')
+  const host = 'download-login.example.test'
+  const asset = cloudflaredAssetFor('linux', 'x64')
+  fs.mkdirSync(cacheDir, { recursive: true })
+  fs.writeFileSync(path.join(cacheDir, 'cloudflared'), 'fake-cached-binary')
+  fs.writeFileSync(path.join(cacheDir, '.verified'), `${asset.sha256}\n`)
+  const child = fakeChild()
+  const fake = makeFakeSpawn([child])
+  const result = await ensureCloudflareLogin({
+    hostname: host,
+    loginUrl: `https://${host}`,
+    spawn: fake.spawn,
+    existsSync: () => false,
+    probe: () => undefined,
+    platform: 'linux',
+    arch: 'x64',
+    cacheDir,
+    env: { BROWSER: '' },
+    logger: makeLogger(),
+  })
+  assert.equal(result.code, 'login-started')
+  assert.equal(result.binarySource, 'downloaded')
+  assert.equal(result.binary, path.join(cacheDir, 'cloudflared'))
+  assert.match(result.message, /cloudflared was not found on PATH/)
+  assert.ok(result.message.includes(path.join(cacheDir, 'cloudflared')))
+  assert.equal(fake.calls[0].options.env.BROWSER, '')
+  child.emit('exit', 0, null)
+})
+
+test('cachedCloudflaredPath returns a verified cache binary and rejects a bad marker', (t) => {
+  const dir = tempDir(t)
+  const asset = cloudflaredAssetFor('linux', 'x64')
+  const good = path.join(dir, 'good')
+  fs.mkdirSync(good)
+  fs.writeFileSync(path.join(good, 'cloudflared'), 'fake-cached-binary')
+  fs.writeFileSync(path.join(good, '.verified'), `${asset.sha256}\n`)
+  assert.equal(
+    cachedCloudflaredPath({ platform: 'linux', arch: 'x64', cacheDir: good }),
+    path.join(good, 'cloudflared'),
+  )
+
+  const bad = path.join(dir, 'bad')
+  fs.mkdirSync(bad)
+  fs.writeFileSync(path.join(bad, 'cloudflared'), 'fake-cached-binary')
+  fs.writeFileSync(path.join(bad, '.verified'), 'deadbeef\n')
+  assert.equal(cachedCloudflaredPath({ platform: 'linux', arch: 'x64', cacheDir: bad }), undefined)
+})
+
+test('tunnel selection and check follow the configured provider and selected route dynamically', async (t) => {
+  if (process.platform === 'win32') return
+  const dir = tempDir(t)
+  const { script } = makeFakeCloudflared(dir)
+  const host = 'inference.ethanantonio.com'
+  const now = Math.floor(Date.now() / 1000)
+  const token = makeJwt(now + 3600)
+  const originalHome = process.env.HOME
+  const originalFetch = globalThis.fetch
+  process.env.HOME = dir
+  try {
+    const cloudflaredDir = path.join(dir, '.cloudflared')
+    fs.mkdirSync(cloudflaredDir, { recursive: true })
+    writeTokenFile(cloudflaredDir, host, 'kid-valid', token)
+    const providers = {
+      magnitude: { baseURL: 'http://127.0.0.1:10100/inference/v1' },
+      test: { baseURL: `https://${host}/v1/` },
+    }
+    const config = {
+      cloudflareAccess: {
+        enabled: true,
+        cloudflaredPath: script,
+      },
+    }
+
+    // Dynamic request-path selection: the first provider with an Access token
+    // is the tunnel provider; plain providers stay untouched.
+    const { ctx, handlers } = makeContext({ providers })
+    apply(ctx, config)
+    const handler = handlers.get('llm-pi-ai/request-headers')
+    const tunnelHeaders = new Headers()
+    handler({ provider: 'test', baseURL: `https://${host}/v1/` }, tunnelHeaders, () => {})
+    assert.equal(tunnelHeaders.get('cookie'), `CF_Authorization=${token}`)
+    assert.equal(tunnelHeaders.get('accept-encoding'), 'identity')
+    const plainHeaders = new Headers()
+    handler({ provider: 'magnitude', baseURL: 'http://127.0.0.1:10100/inference/v1' }, plainHeaders, () => {})
+    assert.equal(plainHeaders.get('cookie'), null)
+
+    // Selected-provider check: the UI passes the selected route and the check
+    // probes that provider's tunnel endpoint, not the first tunnel provider.
+    const fetched = []
+    globalThis.fetch = async (url, init) => {
+      const text = String(url)
+      if (text.startsWith('http://127.0.0.1:2024')) return new Response('', { status: 404 })
+      fetched.push({ url: text, headers: init?.headers })
+      return new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    const selectedTest = await cloudflareTunnelCheck(config, { providers }, 'test')
+    assert.equal(selectedTest.summary, 'ready')
+    assert.equal(selectedTest.settings.provider, 'test')
+    assert.equal(selectedTest.settings.baseURL, `https://${host}/v1/`)
+    assert.equal(selectedTest.settings.tunnelEndpoint, `https://${host}/v1/models`)
+    assert.equal(fetched[0].url, `https://${host}/v1/models`)
+    assert.equal(fetched[0].headers.cookie, `CF_Authorization=${token}`)
+    assert.equal(fetched[0].headers['accept-encoding'], 'identity')
+    assert.ok(selectedTest.checks.some((c) => c.name === 'tunnel provider' && c.status === 'ok' && c.detail.includes('test')))
+    assert.ok(selectedTest.checks.some((c) => c.name === 'cloudflared binary' && c.status === 'ok'))
+    assert.ok(selectedTest.checks.some((c) => c.name === 'Access token' && c.status === 'ok'))
+    assert.ok(selectedTest.checks.some((c) => c.name === 'tunnel endpoint' && c.status === 'ok'))
+    assert.equal(selectedTest.checks.some((c) => c.name === 'local origin'), false)
+
+    const selectedMagnitude = await cloudflareTunnelCheck(config, { providers }, 'magnitude')
+    assert.equal(selectedMagnitude.settings.provider, 'magnitude')
+    assert.equal(selectedMagnitude.settings.baseURL, 'http://127.0.0.1:10100/inference/v1')
+    assert.equal(selectedMagnitude.settings.tunnelEndpoint, 'http://127.0.0.1:10100/inference/v1/models')
+    assert.ok(selectedMagnitude.checks.some((c) => c.name === 'Access token' && c.status === 'attention'))
+    assert.equal(selectedMagnitude.summary, 'needs attention')
+  } finally {
+    globalThis.fetch = originalFetch
+    process.env.HOME = originalHome
+  }
 })
 
 // -- request path: cookie injection, plain untouched, missing/expired triggers login --
@@ -847,6 +1080,239 @@ test('fetch wrapper detects manual/follow challenges, learns the provider, start
   assert.equal(logText.includes('plain-obs'), false)
 })
 
+// -- model discovery: Cloudflare-aware error and browser sign-in --
+test('discovery wrapper starts browser sign-in and returns an actionable error for a known ZTNA endpoint', async (t) => {
+  if (process.platform === 'win32') return
+  const dir = tempDir(t)
+  const { script, logFile } = makeFakeCloudflared(dir)
+  const host = 'ztna-discovery.example.test'
+  const config = {
+    cloudflareAccess: {
+      enabled: true,
+      provider: 'ztna-discovery',
+      tokenGlob: path.join(dir, `${host}-*-token`),
+      loginUrl: `https://${host}`,
+      cloudflaredPath: script,
+    },
+  }
+  const { ctx } = makeContext({ providers: { 'ztna-discovery': { baseURL: `https://${host}/v1` } } })
+  let originalCalls = 0
+  ctx.llm.discoverModels = async () => {
+    originalCalls += 1
+    throw new Error('original discovery should not run')
+  }
+  apply(ctx, config)
+  await assert.rejects(
+    () => ctx.llm.discoverModels('llm-pi-ai', {
+      provider: 'ztna-discovery',
+      baseURL: `https://${host}/v1`,
+      api: 'openai-completions',
+    }),
+    (error) => {
+      assert.match(error.message, /Cloudflare Access sign-in required/)
+      assert.match(error.message, /sign-in is running or was started/)
+      assert.match(error.message, /Fetch available models/)
+      assert.ok(error.message.includes(script))
+      assert.match(error.message, new RegExp(`access login https://${host.replace(/\./g, '\\.')}`))
+      assert.equal(error.message.includes('did not answer with JSON'), false)
+      return true
+    },
+  )
+  assert.equal(originalCalls, 0)
+  assert.ok(await waitForFile(logFile, `access login https://${host}`))
+})
+
+test('discovery wrapper injects the cookie and parses the JSON model listing', async (t) => {
+  const dir = tempDir(t)
+  const host = 'ztna-discovery-ok.example.test'
+  const now = Math.floor(Date.now() / 1000)
+  const token = makeJwt(now + 3600)
+  writeTokenFile(dir, host, 'kid-valid', token)
+  const config = {
+    cloudflareAccess: {
+      enabled: true,
+      provider: 'ztna-discovery-ok',
+      tokenGlob: path.join(dir, `${host}-*-token`),
+      loginUrl: `https://${host}`,
+      cloudflaredPath: '/fake/cloudflared',
+    },
+  }
+  const { ctx } = makeContext({ providers: { 'ztna-discovery-ok': { baseURL: `https://${host}/v1` } } })
+  let originalCalls = 0
+  ctx.llm.discoverModels = async () => {
+    originalCalls += 1
+    throw new Error('original discovery should not run')
+  }
+  apply(ctx, config)
+  const originalFetch = globalThis.fetch
+  let captured
+  globalThis.fetch = async (url, init) => {
+    captured = { url: String(url), headers: init.headers }
+    return new Response(
+      JSON.stringify({
+        data: [
+          { id: 'model-a', name: 'Model A', context_length: 131072, max_output_tokens: 4096 },
+          { id: 'model-b' },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+  }
+  try {
+    const models = await ctx.llm.discoverModels('llm-pi-ai', {
+      provider: 'ztna-discovery-ok',
+      baseURL: `https://${host}/v1`,
+      api: 'openai-completions',
+      apiKey: 'typed-key',
+    })
+    assert.deepEqual(models, [
+      { id: 'model-a', name: 'Model A', contextWindow: 131072, maxTokens: 4096 },
+      { id: 'model-b', name: 'model-b' },
+    ])
+    assert.equal(captured.url, `https://${host}/v1/models`)
+    assert.equal(captured.headers.get('cookie'), `CF_Authorization=${token}`)
+    assert.equal(captured.headers.get('accept-encoding'), 'identity')
+    assert.equal(captured.headers.get('authorization'), 'Bearer typed-key')
+    assert.equal(captured.headers.get('accept'), 'application/json')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+  assert.equal(originalCalls, 0)
+})
+
+test('discovery wrapper detects a challenge on an unknown endpoint, learns the host, and starts sign-in', async (t) => {
+  if (process.platform === 'win32') return
+  const dir = tempDir(t)
+  const { script, logFile } = makeFakeCloudflared(dir)
+  const host = 'new-discovery-ztna.example.test'
+  const config = {
+    cloudflareAccess: {
+      enabled: true,
+      provider: 'not-this-route',
+      cloudflaredPath: script,
+    },
+  }
+  const { ctx } = makeContext({ providers: {} })
+  let originalCalls = 0
+  ctx.llm.discoverModels = async () => {
+    originalCalls += 1
+    throw new Error(`https://${host}/v1/models did not answer with JSON`)
+  }
+  apply(ctx, config)
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response(null, {
+    status: 302,
+    headers: {
+      location: `https://team.cloudflareaccess.com/cdn-cgi/access/login/${host}?kid=abc`,
+      'www-authenticate': `Cloudflare-Access resource_metadata="https://${host}/.well-known/cloudflare-access-protected-resource/v1/models"`,
+    },
+  })
+  try {
+    await assert.rejects(
+      () => ctx.llm.discoverModels('llm-pi-ai', {
+        baseURL: `https://${host}/v1`,
+        api: 'openai-completions',
+      }),
+      (error) => {
+        assert.match(error.message, /Cloudflare Access sign-in required/)
+        assert.match(error.message, new RegExp(host.replace(/\./g, '\\.')))
+        assert.match(error.message, /challenge redirect/)
+        assert.ok(error.message.includes(script))
+        assert.match(error.message, new RegExp(`access login https://${host.replace(/\./g, '\\.')}`))
+        assert.equal(error.message.includes('did not answer with JSON'), false)
+        return true
+      },
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+  assert.equal(originalCalls, 1)
+  assert.ok(await waitForFile(logFile, `access login https://${host}`))
+
+  // The hostname is learned from the challenge, so the next probe uses the
+  // ZTNA branch (missing token -> sign-in error) instead of the original seam.
+  await assert.rejects(
+    () => ctx.llm.discoverModels('llm-pi-ai', {
+      baseURL: `https://${host}/v1`,
+      api: 'openai-completions',
+    }),
+    (error) => {
+      assert.match(error.message, /Cloudflare Access sign-in required/)
+      assert.equal(error.message.includes('did not answer with JSON'), false)
+      return true
+    },
+  )
+  assert.equal(originalCalls, 1)
+})
+
+test('discovery wrapper explains an HTML reply instead of only saying it was not JSON', async (t) => {
+  const dir = tempDir(t)
+  const host = 'ztna-discovery-html.example.test'
+  const now = Math.floor(Date.now() / 1000)
+  const token = makeJwt(now + 3600)
+  writeTokenFile(dir, host, 'kid-valid', token)
+  const config = {
+    cloudflareAccess: {
+      enabled: true,
+      provider: 'ztna-discovery-html',
+      tokenGlob: path.join(dir, `${host}-*-token`),
+      loginUrl: `https://${host}`,
+      cloudflaredPath: '/fake/cloudflared',
+    },
+  }
+  const { ctx } = makeContext({ providers: { 'ztna-discovery-html': { baseURL: `https://${host}/v1` } } })
+  ctx.llm.discoverModels = async () => { throw new Error('original discovery should not run') }
+  apply(ctx, config)
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response('<!doctype html><title>Sign in</title>', {
+    status: 200,
+    headers: { 'content-type': 'text/html; charset=utf-8' },
+  })
+  try {
+    await assert.rejects(
+      () => ctx.llm.discoverModels('llm-pi-ai', {
+        provider: 'ztna-discovery-html',
+        baseURL: `https://${host}/v1`,
+        api: 'openai-completions',
+      }),
+      (error) => {
+        assert.match(error.message, /did not answer with JSON/)
+        assert.match(error.message, /HTTP 200/)
+        assert.match(error.message, /content-type "text\/html/)
+        assert.match(error.message, /cloudflared access login/)
+        return true
+      },
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('discovery wrapper leaves plain endpoints and other namespaces on the original seam', async () => {
+  const config = {
+    cloudflareAccess: {
+      enabled: true,
+      provider: 'ztna-unrelated',
+    },
+  }
+  const { ctx } = makeContext({ providers: { plain: { baseURL: 'http://127.0.0.1:8000/v1' } } })
+  const calls = []
+  ctx.llm.discoverModels = async (...args) => {
+    calls.push(args)
+    return [{ id: 'plain-model', name: 'plain-model' }]
+  }
+  apply(ctx, config)
+  const models = await ctx.llm.discoverModels('llm-pi-ai', {
+    provider: 'plain',
+    baseURL: 'http://127.0.0.1:8000/v1',
+    api: 'openai-completions',
+  })
+  assert.deepEqual(models, [{ id: 'plain-model', name: 'plain-model' }])
+  const other = await ctx.llm.discoverModels('other-namespace', { baseURL: 'https://example.test/v1' })
+  assert.deepEqual(other, [{ id: 'plain-model', name: 'plain-model' }])
+  assert.equal(calls.length, 2)
+})
+
 // -- service + bridge route shape --
 test('Cordis service llmPiAiHeadersCloudflare exposes helpers and idempotent ensureLogin', async (t) => {
   const dir = tempDir(t)
@@ -912,11 +1378,11 @@ test('bridge route cloudflare-login is loopback-only, POST-only, validates JSON,
   }
   const { ctx, routes } = makeContext({ providers: { 'ztna-route': { baseURL: `https://${host}/v1` } }, withService: true, withRoutes: true })
   apply(ctx, config)
-  const route = routes.find((candidate) => candidate.path === '/api/dsh-llm-pi-ai-headers/cloudflare-login')
+  const route = routes.find((candidate) => candidate.path === '/api/dsh-cf-ztna-helper/cloudflare-login')
   assert.ok(route !== undefined)
   assert.equal(route.kind, 'exact')
   assert.equal(typeof route.handler, 'function')
-  assert.ok(routes.some((candidate) => candidate.path === '/api/dsh-llm-pi-ai-headers/cloudflare-check'))
+  assert.ok(routes.some((candidate) => candidate.path === '/api/dsh-cf-ztna-helper/cloudflare-check'))
 
   // Non-loopback is rejected.
   const forbiddenRes = makeRes()

@@ -1,4 +1,4 @@
-# dsh-llm-pi-ai-headers fork - official adapter kept; automatic Cloudflare
+# dsh-cf-ztna-helper fork - official adapter kept; automatic Cloudflare
 # Access (ZTNA) sign-in plus CF_Authorization cookie injection.
 #
 # The omlx-tunnel provider lives in the profile's llm-pi-ai.providers
@@ -16,8 +16,8 @@
 # cloudflaredPath is also optional; cloudflared is found on PATH or verified
 # and downloaded to ~/.dsh/cache/cloudflared/2026.12.2/ when missing.
 - insert:
-    - id: llm-pi-ai-headers
-      name: '@Kinsman4249/dsh-llm-pi-ai-headers'
+    - id: dsh-cf-ztna-helper
+      name: '@Kinsman4249/dsh-cf-ztna-helper'
       config:
         cloudflareAccess:
           enabled: true

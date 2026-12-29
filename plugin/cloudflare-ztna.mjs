@@ -1,5 +1,5 @@
 /**
- * Cloudflare Access (ZTNA) helpers for dsh-llm-pi-ai-headers.
+ * Cloudflare Access (ZTNA) helpers for dsh-cf-ztna-helper.
  *
  * ZTNA-only: these helpers act on an observed Cloudflare Access challenge or
  * on a provider the plugin already knows is ZTNA. Plain OpenAI-compatible
@@ -454,8 +454,37 @@ export async function downloadCloudflared({
   }
   fs.renameSync(tempPath, binaryPath)
   fs.writeFileSync(markerPath, `${spec.sha256}\n`)
-  logger?.info?.(`llm-pi-ai-headers: downloaded verified cloudflared ${CLOUDFLARED_VERSION} (${spec.asset}) to ${binaryPath}`)
+  logger?.info?.(`dsh-cf-ztna-helper: downloaded verified cloudflared ${CLOUDFLARED_VERSION} (${spec.asset}) to ${binaryPath}`)
   return binaryPath
+}
+
+/**
+ * Return the verified cached cloudflared binary when present, without
+ * downloading anything. The tunnel check uses this to reflect an
+ * auto-downloaded binary that is not on PATH.
+ */
+export function cachedCloudflaredPath({
+  platform = process.platform,
+  arch = process.arch,
+  env = process.env,
+  cacheDir,
+} = {}) {
+  const spec = cloudflaredAssetFor(platform, arch)
+  if (spec === undefined) return undefined
+  const dir = typeof cacheDir === 'string' && cacheDir.length > 0
+    ? cacheDir
+    : path.join(expandHome('~/.dsh/cache/cloudflared', env), CLOUDFLARED_VERSION)
+  const binaryName = platform === 'win32' ? 'cloudflared.exe' : 'cloudflared'
+  const binaryPath = path.join(dir, binaryName)
+  const markerPath = path.join(dir, '.verified')
+  try {
+    if (fs.existsSync(binaryPath) && fs.existsSync(markerPath) && fs.readFileSync(markerPath, 'utf8').trim() === spec.sha256) {
+      return binaryPath
+    }
+  } catch {
+    // A broken cache entry is treated as absent.
+  }
+  return undefined
 }
 
 function defaultCloudflaredProbe(platform) {
@@ -519,9 +548,10 @@ export function findCloudflared({
 }
 
 /**
- * Resolve cloudflared: installed binary first, verified auto-download fallback.
+ * Resolve cloudflared and report whether it was found installed or downloaded
+ * into the plugin cache.
  */
-export async function resolveCloudflared({
+export async function resolveCloudflaredInfo({
   cloudflaredPath,
   logger,
   platform = process.platform,
@@ -540,10 +570,10 @@ export async function resolveCloudflared({
     existsSync,
     ...(probe !== undefined ? { probe } : {}),
   })
-  if (found !== undefined) return found
+  if (found !== undefined) return { path: found, source: 'installed' }
   if (!autoDownload) return undefined
   try {
-    return await downloadCloudflared({
+    const downloaded = await downloadCloudflared({
       platform,
       arch,
       env,
@@ -551,10 +581,100 @@ export async function resolveCloudflared({
       ...(fetchImpl !== undefined ? { fetch: fetchImpl } : {}),
       ...(cacheDir !== undefined ? { cacheDir } : {}),
     })
+    return downloaded === undefined ? undefined : { path: downloaded, source: 'downloaded' }
   } catch (error) {
-    logger?.warn?.(`llm-pi-ai-headers: cloudflared auto-download failed: ${error instanceof Error ? error.message : String(error)}`)
+    logger?.warn?.(`dsh-cf-ztna-helper: cloudflared auto-download failed: ${error instanceof Error ? error.message : String(error)}`)
     return undefined
   }
+}
+
+/**
+ * Resolve cloudflared: installed binary first, verified auto-download fallback.
+ */
+export async function resolveCloudflared(options = {}) {
+  return (await resolveCloudflaredInfo(options))?.path
+}
+
+const BROWSER_CANDIDATES = [
+  'brave',
+  'brave-browser',
+  'chromium',
+  'chromium-browser',
+  'google-chrome',
+  'google-chrome-stable',
+  'microsoft-edge',
+  'firefox',
+]
+
+function shellQuote(value) {
+  const text = String(value)
+  if (text.length > 0 && !/[\s"'&|<>()]/.test(text)) return text
+  return `"${text.replace(/"/g, '\\"')}"`
+}
+
+/**
+ * Build the manual command with the actual resolved binary path. When the
+ * plugin downloaded cloudflared into its cache, bare `cloudflared` is not on
+ * PATH and would fail in the user's shell.
+ */
+export function manualLoginCommand(binary, loginUrl) {
+  const executable = typeof binary === 'string' && binary.trim().length > 0 ? binary.trim() : 'cloudflared'
+  return `${shellQuote(executable)} access login ${shellQuote(loginUrl)}`
+}
+
+function binaryNote(binary, source) {
+  if (source !== 'downloaded') return undefined
+  return `cloudflared was not found on PATH or in the known install locations; the plugin downloaded it to ${binary}.`
+}
+
+function commandExists(command, { spawnSync = nodeSpawnSync, existsSync = fs.existsSync } = {}) {
+  const text = String(command).trim()
+  if (text.length === 0) return undefined
+  if (text.includes('/') || text.includes('\\')) return existsSync(text) ? text : undefined
+  try {
+    const result = spawnSync('sh', ['-c', 'command -v "$1"', 'sh', text], { encoding: 'utf8', timeout: 2000 })
+    const found = (result.stdout || '').trim().split(/\r?\n/)[0]
+    return found && found.length > 0 ? found : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * xdg-open reads the BROWSER environment variable on Linux. A BROWSER value
+ * naming a missing command (for example an uninstalled browser wrapper) makes
+ * cloudflared's browser launch fail even when a real browser is installed.
+ * Repair only an invalid BROWSER for the sign-in child; a valid or empty value
+ * is left alone.
+ */
+export function loginEnvironment({
+  env = process.env,
+  platform = process.platform,
+  spawnSync = nodeSpawnSync,
+  existsSync = fs.existsSync,
+  logger,
+} = {}) {
+  const child = { ...env }
+  if (platform === 'darwin' || platform === 'win32') return { env: child }
+  const rawBrowser = typeof env.BROWSER === 'string' ? env.BROWSER.trim() : ''
+  if (rawBrowser.length === 0) return { env: child }
+  const entries = rawBrowser.split(':').map(entry => entry.trim()).filter(Boolean)
+  for (const entry of entries) {
+    const command = entry.replace(/%s/g, '').trim().split(/\s+/)[0]
+    if (commandExists(command, { spawnSync, existsSync }) !== undefined) return { env: child }
+  }
+  for (const candidate of BROWSER_CANDIDATES) {
+    const found = commandExists(candidate, { spawnSync, existsSync })
+    if (found === undefined) continue
+    child.BROWSER = found
+    const note = `BROWSER "${rawBrowser}" is not executable; using "${found}" to open the Cloudflare Access sign-in page.`
+    logger?.warn?.(`dsh-cf-ztna-helper: ${note}`)
+    return { env: child, note }
+  }
+  delete child.BROWSER
+  const note = `BROWSER "${rawBrowser}" is not executable and no fallback browser was found; the sign-in page may not open automatically.`
+  logger?.warn?.(`dsh-cf-ztna-helper: ${note}`)
+  return { env: child, note }
 }
 
 /**
@@ -598,8 +718,16 @@ function extractLoginUrl(output) {
   return match[0].replace(/[),.;]+$/, '')
 }
 
-function signInStartedMessage(hostname, loginUrl) {
-  return `Cloudflare Access sign-in started for ${hostname}. Finish signing in in the browser, then retry the request. If no browser opens, run: cloudflared access login ${loginUrl}`
+function signInStartedMessage(hostname, loginUrl, binary, binarySource, browserNote) {
+  const parts = [
+    `Cloudflare Access sign-in started for ${hostname}.`,
+    'Finish signing in in the browser, then retry the request.',
+  ]
+  const download = binaryNote(binary, binarySource)
+  if (download !== undefined) parts.push(download)
+  if (typeof browserNote === 'string' && browserNote.length > 0) parts.push(browserNote)
+  parts.push(`If no browser opens, run: ${manualLoginCommand(binary, loginUrl)}`)
+  return parts.join(' ')
 }
 
 /**
@@ -626,6 +754,7 @@ export function ensureCloudflareLogin(options = {}) {
     autoDownload = true,
     probe,
     existsSync = fs.existsSync,
+    spawnSync: browserSpawnSync = nodeSpawnSync,
   } = options
 
   if (typeof hostname !== 'string' || hostname.trim().length === 0) {
@@ -635,10 +764,19 @@ export function ensureCloudflareLogin(options = {}) {
   const targetUrl = typeof loginUrl === 'string' && loginUrl.trim().length > 0 ? loginUrl.trim() : `https://${host}`
   const existing = loginLocks.get(host)
   if (existing !== undefined) {
+    const command = manualLoginCommand(existing.binary, targetUrl)
+    const download = binaryNote(existing.binary, existing.binarySource)
+    const note = existing.browserNote
     const result = {
       ok: true,
       code: 'login-already-running',
-      message: `Cloudflare Access sign-in is already running for ${host}; finish it in the browser, then retry the request.`,
+      message: `Cloudflare Access sign-in is already running for ${host}; finish it in the browser, then retry the request.`
+        + (download !== undefined ? ` ${download}` : '')
+        + (note !== undefined ? ` ${note}` : '')
+        + ` If no browser opened, run: ${command}`,
+      ...(existing.binary !== undefined ? { binary: existing.binary } : {}),
+      ...(existing.binarySource !== undefined ? { binarySource: existing.binarySource } : {}),
+      ...(note !== undefined ? { browserNote: note } : {}),
     }
     if (existing.completion !== undefined) attachCompletion(result, existing.completion)
     return Promise.resolve(result)
@@ -646,13 +784,20 @@ export function ensureCloudflareLogin(options = {}) {
 
   // Lock synchronously before any await so concurrent requests cannot launch
   // two browser sign-ins for the same hostname.
-  const lock = { startedAt: Date.now(), completion: undefined, child: undefined }
+  const lock = {
+    startedAt: Date.now(),
+    completion: undefined,
+    child: undefined,
+    binary: undefined,
+    binarySource: undefined,
+    browserNote: undefined,
+  }
   loginLocks.set(host, lock)
 
   return (async () => {
-    let binary
+    let resolved
     try {
-      binary = await resolveCloudflared({
+      resolved = await resolveCloudflaredInfo({
         cloudflaredPath,
         logger,
         platform,
@@ -665,16 +810,20 @@ export function ensureCloudflareLogin(options = {}) {
         autoDownload,
       })
     } catch {
-      binary = undefined
+      resolved = undefined
     }
+    const binary = resolved?.path
+    const binarySource = resolved?.source
     if (binary === undefined) {
       if (loginLocks.get(host) === lock) loginLocks.delete(host)
       return {
         ok: false,
         code: 'no-cloudflared',
-        message: `cloudflared is not installed and could not be downloaded for ${host}; install cloudflared or run: cloudflared access login ${targetUrl}`,
+        message: `cloudflared is not installed on PATH or in the known install locations and could not be downloaded for ${host}; install cloudflared (or set cloudflareAccess.cloudflaredPath) or run: cloudflared access login ${targetUrl}`,
       }
     }
+    lock.binary = binary
+    lock.binarySource = binarySource
 
     let completionResolve
     const completion = new Promise((resolve) => { completionResolve = resolve })
@@ -698,12 +847,12 @@ export function ensureCloudflareLogin(options = {}) {
       const fromOutput = extractLoginUrl(output)
       if (fromOutput !== undefined && loggedLoginUrl === undefined) {
         loggedLoginUrl = fromOutput
-        logger?.info?.(`llm-pi-ai-headers: Cloudflare login URL: ${fromOutput}`)
+        logger?.info?.(`dsh-cf-ztna-helper: Cloudflare login URL: ${fromOutput}`)
       }
       if (result.ok) {
-        logger?.info?.(`llm-pi-ai-headers: Cloudflare sign-in ${result.code} for ${host}`)
+        logger?.info?.(`dsh-cf-ztna-helper: Cloudflare sign-in ${result.code} for ${host}`)
       } else {
-        logger?.warn?.(`llm-pi-ai-headers: Cloudflare sign-in ${result.code} for ${host}: ${result.message ?? ''}`)
+        logger?.warn?.(`dsh-cf-ztna-helper: Cloudflare sign-in ${result.code} for ${host}: ${result.message ?? ''}`)
       }
       completionResolve(result)
     }
@@ -713,13 +862,25 @@ export function ensureCloudflareLogin(options = {}) {
       const fromOutput = extractLoginUrl(output)
       if (fromOutput !== undefined && loggedLoginUrl === undefined) {
         loggedLoginUrl = fromOutput
-        logger?.info?.(`llm-pi-ai-headers: Cloudflare login URL: ${fromOutput}`)
+        logger?.info?.(`dsh-cf-ztna-helper: Cloudflare login URL: ${fromOutput}`)
       }
     }
 
+    const loginEnv = loginEnvironment({
+      env,
+      platform,
+      spawnSync: browserSpawnSync,
+      logger,
+    })
+    lock.browserNote = loginEnv.note
+
     let child
     try {
-      child = spawn(binary, ['access', 'login', targetUrl], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      child = spawn(binary, ['access', 'login', targetUrl], {
+        detached: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: loginEnv.env,
+      })
     } catch (error) {
       const message = `Could not start cloudflared for ${host}: ${error instanceof Error ? error.message : String(error)}`
       finish({ ok: false, code: 'spawn-error', message })
@@ -755,7 +916,7 @@ export function ensureCloudflareLogin(options = {}) {
         finish({
           ok: false,
           code: 'login-failed',
-          message: `Cloudflare Access sign-in failed for ${host} (${detail}); retry with: cloudflared access login ${targetUrl}`,
+          message: `Cloudflare Access sign-in failed for ${host} (${detail}); retry with: ${manualLoginCommand(binary, targetUrl)}`,
         })
       }
     })
@@ -764,12 +925,19 @@ export function ensureCloudflareLogin(options = {}) {
       finish({
         ok: false,
         code: 'timeout',
-        message: `Cloudflare Access sign-in timed out after ${minutes} minute(s) for ${host}; retry with: cloudflared access login ${targetUrl}`,
+        message: `Cloudflare Access sign-in timed out after ${minutes} minute(s) for ${host}; retry with: ${manualLoginCommand(binary, targetUrl)}`,
       }, true)
     }, timeoutMs)
     timer.unref?.()
 
-    const started = { ok: true, code: 'login-started', message: signInStartedMessage(host, targetUrl) }
+    const started = {
+      ok: true,
+      code: 'login-started',
+      message: signInStartedMessage(host, targetUrl, binary, binarySource, loginEnv.note),
+      binary,
+      binarySource,
+      ...(loginEnv.note !== undefined ? { browserNote: loginEnv.note } : {}),
+    }
     attachCompletion(started, completion)
     return started
   })()

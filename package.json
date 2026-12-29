@@ -1,7 +1,7 @@
 {
-  "name": "@Kinsman4249/dsh-llm-pi-ai-headers",
+  "name": "@Kinsman4249/dsh-cf-ztna-helper",
   "version": "0.8.0",
-  "description": "DeepSeek Harness LLM header injector with key-pool round-robin, plus automatic Cloudflare Access (ZTNA) sign-in and CF_Authorization cookie injection derived from each provider's baseURL.",
+  "description": "DeepSeek Harness Cloudflare Access (ZTNA) helper with automatic browser sign-in, CF_Authorization cookie injection, Cloudflare-aware model discovery, per-provider request headers, and key-pool rotation.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
