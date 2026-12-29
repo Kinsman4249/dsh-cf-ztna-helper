@@ -4,4 +4,6 @@ node_modules/
 pnpm-lock.yaml
 pnpm-workspace.yaml
 handoff.md
+undo.md
 .DS_Store
+node_modules
