@@ -520,6 +520,10 @@ export function findCloudflared({
   } else if (platform === 'win32') {
     const userProfile = env.USERPROFILE || env.HOME || os.homedir()
     candidates.push(path.join(userProfile, '.local', 'bin', 'cloudflared.exe'))
+    const localAppData = env.LOCALAPPDATA || env.APPDATA || path.join(userProfile, 'AppData', 'Local')
+    candidates.push(path.join(localAppData, 'Programs', 'dsh-cf-ztna-helper', 'cloudflared.exe'))
+    candidates.push(path.join(localAppData, 'dsh-cf-ztna-helper', 'cloudflared.exe'))
+    candidates.push(path.join(localAppData, 'Programs', 'cloudflared', 'cloudflared.exe'))
     candidates.push('C:\\Program Files\\Cloudflare\\Cloudflared\\cloudflared.exe')
     candidates.push('C:\\Program Files (x86)\\Cloudflare\\Cloudflared\\cloudflared.exe')
     if (env.ProgramFiles) candidates.push(path.join(env.ProgramFiles, 'Cloudflare', 'Cloudflared', 'cloudflared.exe'))

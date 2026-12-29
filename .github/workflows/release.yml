@@ -402,11 +402,97 @@ jobs:
           retention-days: 7
 
   # ===========================================================================
+  # WINDOWS INSTALLER: self-extracting .exe with bundled cloudflared binaries.
+  # ===========================================================================
+  windows-installer:
+    name: Build Windows self-extracting installers
+    needs: prepare
+    runs-on: windows-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+          fetch-depth: 1
+
+      - name: Download and verify cloudflared Windows assets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '2026.12.2'
+          $base = "https://github.com/cloudflare/cloudflared/releases/download/$version"
+          $assets = @(
+            @{ Asset = 'cloudflared-windows-amd64.exe'; Sha256 = '6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264' },
+            @{ Asset = 'cloudflared-windows-386.exe'; Sha256 = '017709a6d7e6bebb1e6691a0e856002a78ba1431531a31495ce85a04c69305b1' }
+          )
+          New-Item -ItemType Directory -Force -Path build/windows, dist | Out-Null
+          foreach ($a in $assets) {
+            $out = Join-Path 'build/windows' $a.Asset
+            Invoke-WebRequest -Uri "$base/$($a.Asset)" -OutFile $out -UseBasicParsing
+            $hash = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -ne $a.Sha256.ToLowerInvariant()) {
+              throw "SHA-256 mismatch for $($a.Asset): expected $($a.Sha256), got $hash"
+            }
+            Write-Host "Verified $($a.Asset): $hash"
+          }
+
+      - name: Dry-run bootstrap.ps1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $temp = Join-Path $env:RUNNER_TEMP 'dsh-bootstrap-dryrun'
+          New-Item -ItemType Directory -Force -Path (Join-Path $temp '.dsh\profiles\web') | Out-Null
+          $env:DSH_HOME = Join-Path $temp '.dsh'
+          $env:DSH_PROFILE = 'web'
+          $env:DSH_CLI = 'cmd.exe'
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File bootstrap.ps1 -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "bootstrap.ps1 dry-run failed with exit code $LASTEXITCODE" }
+
+      - name: Dry-run Windows installer setup script
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $temp = Join-Path $env:RUNNER_TEMP 'dsh-sfx-dryrun'
+          New-Item -ItemType Directory -Force -Path $temp | Out-Null
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File windows/install.ps1 `
+            -InstallDir $temp `
+            -BundledCloudflared 'build/windows/cloudflared-windows-amd64.exe' `
+            -PluginDir '.' `
+            -ExpectedSha256 '6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264' `
+            -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 dry-run failed with exit code $LASTEXITCODE" }
+
+      - name: Build NSIS self-extracting installers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '${{ needs.prepare.outputs.tag }}' -replace '^v',''
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $makensis) { throw 'makensis was not found on PATH' }
+          $common = @("/DVERSION=$version")
+          & $makensis @common '/DARCH=x64' '/DCLOUDFLARED=build/windows/cloudflared-windows-amd64.exe' '/DSHA256=6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264' 'windows/dsh-cf-ztna-helper.nsi'
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed for x64 with exit code $LASTEXITCODE" }
+          & $makensis @common '/DARCH=x86' '/DCLOUDFLARED=build/windows/cloudflared-windows-386.exe' '/DSHA256=017709a6d7e6bebb1e6691a0e856002a78ba1431531a31495ce85a04c69305b1' 'windows/dsh-cf-ztna-helper.nsi'
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed for x86 with exit code $LASTEXITCODE" }
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Upload Windows installer artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer
+          path: dist/*.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  # ===========================================================================
   # RELEASE: pulls every artifact from the build matrix and creates the Release.
   # ===========================================================================
   release:
     name: Create GitHub Release
-    needs: [prepare, build]
+    needs: [prepare, build, windows-installer]
     runs-on: ubuntu-latest
 
     # Scoped elevation: this job needs write access to publish.

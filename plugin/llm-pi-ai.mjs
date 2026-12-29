@@ -391,6 +391,56 @@ export async function cloudflareTunnelCheck(config, section, selectedProvider) {
   return { summary: ready ? 'ready' : 'needs attention', checks, guidance, settings: access }
 }
 
+/**
+ * First-endpoint onboarding check. Given a user-supplied baseURL, derive the
+ * Cloudflare Access target, report the Access token state, and probe the
+ * tunnel endpoint when a valid token is available. No token value is returned.
+ */
+export async function cloudflareOnboardingStatus(baseURL, config = {}) {
+  const raw = typeof baseURL === 'string' ? baseURL.trim() : ''
+  if (raw.length === 0) {
+    return {
+      ok: false,
+      code: 'invalid-base-url',
+      message: 'Enter the Cloudflare Access protected base URL, for example https://HOSTNAME/v1/',
+    }
+  }
+  const target = ztnaFromBaseURL(raw)
+  if (target === undefined) {
+    return {
+      ok: false,
+      code: 'invalid-base-url',
+      message: `Could not derive a Cloudflare Access hostname from baseURL "${raw}"`,
+    }
+  }
+  const overrides = accessOverrides(config)
+  const access = {
+    enabled: true,
+    hostname: target.hostname,
+    loginUrl: overrides.loginUrl ?? target.loginUrl,
+    tokenGlob: overrides.tokenGlob ?? target.tokenGlob,
+    cookieName: overrides.cookieName ?? ACCESS_DEFAULTS.cookieName,
+    acceptEncoding: overrides.acceptEncoding ?? ACCESS_DEFAULTS.acceptEncoding,
+    tunnelEndpoint: discoveryListingUrl(raw, 'openai-completions'),
+  }
+  const token = accessTokenStatus(access)
+  const endpoint = token.status === 'ok'
+    ? await tunnelEndpointStatus(access)
+    : { ok: false, status: 'skipped', detail: 'Sign in first to probe the tunnel endpoint' }
+  return {
+    ok: true,
+    value: {
+      baseURL: raw,
+      hostname: access.hostname,
+      loginUrl: access.loginUrl,
+      tokenGlob: access.tokenGlob,
+      token,
+      endpoint,
+      ready: token.status === 'ok' && endpoint.status === 'ok',
+    },
+  }
+}
+
 // -- Cloudflare ZTNA learning + request-path helpers --
 // A provider is treated as ZTNA only when it is the configured override
 // provider, the dynamically selected tunnel provider, or when a prior
@@ -1482,6 +1532,27 @@ function makeBridgeRoutes(settings, config, logger) {
           : undefined
         try {
           writeJson(res, 200, { ok: true, value: await cloudflareTunnelCheck(config, readSection(settings), provider) })
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          writeJson(res, 200, { ok: false, code: 'internal', message })
+        }
+      },
+    },
+    {
+      kind: 'exact',
+      path: `${BRIDGE_PREFIX}/cloudflare-onboarding`,
+      handler: async (req, res) => {
+        if (!guard(req, res)) return
+        const body = await readJsonBody(req)
+        if (body === undefined) {
+          writeJson(res, 400, { ok: false, code: 'bad-request', message: 'malformed JSON body' })
+          return
+        }
+        const baseURL = body !== null && typeof body === 'object' && typeof body.baseURL === 'string'
+          ? body.baseURL
+          : ''
+        try {
+          writeJson(res, 200, await cloudflareOnboardingStatus(baseURL, config))
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           writeJson(res, 200, { ok: false, code: 'internal', message })

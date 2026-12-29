@@ -30,7 +30,7 @@ import {
   verifySha256,
   ztnaFromBaseURL,
 } from './plugin/cloudflare-ztna.mjs'
-import { apply, cloudflareTunnelCheck } from './plugin/llm-pi-ai.mjs'
+import { apply, cloudflareOnboardingStatus, cloudflareTunnelCheck } from './plugin/llm-pi-ai.mjs'
 
 // -- helpers --
 function tempDir(t) {
@@ -465,6 +465,14 @@ test('findCloudflared is platform-aware and accepts injected existsSync/probe', 
   })
   assert.equal(winLocal, path.join('C:\\Users\\tester', '.local', 'bin', 'cloudflared.exe'))
 
+  const winAppData = findCloudflared({
+    platform: 'win32',
+    env: { USERPROFILE: 'C:\\Users\\tester', LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local' },
+    existsSync: (candidate) => candidate === path.join('C:\\Users\\tester\\AppData\\Local', 'Programs', 'dsh-cf-ztna-helper', 'cloudflared.exe'),
+    probe: () => undefined,
+  })
+  assert.equal(winAppData, path.join('C:\\Users\\tester\\AppData\\Local', 'Programs', 'dsh-cf-ztna-helper', 'cloudflared.exe'))
+
   const winProgramFiles = path.join('C:\\Program Files', 'Cloudflare', 'Cloudflared', 'cloudflared.exe')
   const winProgram = findCloudflared({
     platform: 'win32',
@@ -868,6 +876,54 @@ test('tunnel selection and check follow the configured provider and selected rou
   } finally {
     globalThis.fetch = originalFetch
     process.env.HOME = originalHome
+  }
+})
+
+test('onboarding status reports token state and probes the first ZTNA endpoint', async (t) => {
+  const dir = tempDir(t)
+  const host = 'onboarding.example.test'
+  const config = {
+    cloudflareAccess: {
+      tokenGlob: path.join(dir, `${host}-*-token`),
+      cookieName: 'CF_Authorization',
+    },
+  }
+  const invalid = await cloudflareOnboardingStatus('not-a-url', config)
+  assert.equal(invalid.ok, false)
+  assert.equal(invalid.code, 'invalid-base-url')
+  assert.match(invalid.message, /baseURL/)
+
+  const missing = await cloudflareOnboardingStatus(`https://${host}/v1/`, config)
+  assert.equal(missing.ok, true)
+  assert.equal(missing.value.hostname, host)
+  assert.equal(missing.value.loginUrl, `https://${host}`)
+  assert.equal(missing.value.token.status, 'missing')
+  assert.equal(missing.value.endpoint.status, 'skipped')
+  assert.equal(missing.value.ready, false)
+
+  const now = Math.floor(Date.now() / 1000)
+  const token = makeJwt(now + 3600)
+  writeTokenFile(dir, host, 'kid-valid', token)
+  const originalFetch = globalThis.fetch
+  let captured
+  globalThis.fetch = async (url, init) => {
+    captured = { url: String(url), headers: init.headers }
+    return new Response(JSON.stringify({ data: [] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+  try {
+    const ready = await cloudflareOnboardingStatus(`https://${host}/v1/`, config)
+    assert.equal(ready.ok, true)
+    assert.equal(ready.value.token.status, 'ok')
+    assert.equal(ready.value.endpoint.status, 'ok')
+    assert.equal(ready.value.ready, true)
+    assert.equal(captured.url, `https://${host}/v1/models`)
+    assert.equal(captured.headers.cookie, `CF_Authorization=${token}`)
+    assert.equal(captured.headers['accept-encoding'], 'identity')
+  } finally {
+    globalThis.fetch = originalFetch
   }
 })
 
@@ -1383,6 +1439,33 @@ test('bridge route cloudflare-login is loopback-only, POST-only, validates JSON,
   assert.equal(route.kind, 'exact')
   assert.equal(typeof route.handler, 'function')
   assert.ok(routes.some((candidate) => candidate.path === '/api/dsh-cf-ztna-helper/cloudflare-check'))
+  const onboardingRoute = routes.find((candidate) => candidate.path === '/api/dsh-cf-ztna-helper/cloudflare-onboarding')
+  assert.ok(onboardingRoute !== undefined)
+  assert.equal(onboardingRoute.kind, 'exact')
+  assert.equal(typeof onboardingRoute.handler, 'function')
+
+  // Onboarding route is loopback-only, POST-only, and validates JSON.
+  const onboardingForbidden = makeRes()
+  await onboardingRoute.handler(makeReq({ remoteAddress: '10.0.0.5', body: {} }), onboardingForbidden)
+  assert.equal(onboardingForbidden.status, 403)
+  const onboardingGet = makeRes()
+  await onboardingRoute.handler(makeReq({ method: 'GET' }), onboardingGet)
+  assert.equal(onboardingGet.status, 405)
+  const onboardingBadJson = makeRes()
+  await onboardingRoute.handler(makeReq({ rawBody: '{bad' }), onboardingBadJson)
+  assert.equal(onboardingBadJson.status, 400)
+  const onboardingInvalid = makeRes()
+  await onboardingRoute.handler(makeReq({ body: { baseURL: 'not-a-url' } }), onboardingInvalid)
+  assert.equal(onboardingInvalid.status, 200)
+  assert.equal(parsePayload(onboardingInvalid).code, 'invalid-base-url')
+  const onboardingValid = makeRes()
+  await onboardingRoute.handler(makeReq({ body: { baseURL: `https://${host}/v1/` } }), onboardingValid)
+  assert.equal(onboardingValid.status, 200)
+  const onboardingPayload = parsePayload(onboardingValid)
+  assert.equal(onboardingPayload.ok, true)
+  assert.equal(onboardingPayload.value.hostname, host)
+  assert.equal(onboardingPayload.value.ready, false)
+  assert.equal(onboardingPayload.value.token.status, 'missing')
 
   // Non-loopback is rejected.
   const forbiddenRes = makeRes()

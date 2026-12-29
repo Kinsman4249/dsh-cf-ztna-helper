@@ -1,18 +1,21 @@
 {
   "name": "@Kinsman4249/dsh-cf-ztna-helper",
   "version": "0.8.0",
-  "description": "DeepSeek Harness Cloudflare Access (ZTNA) helper with automatic browser sign-in, CF_Authorization cookie injection, Cloudflare-aware model discovery, per-provider request headers, and key-pool rotation.",
+  "description": "Cloudflare ZTNA Helper for DeepSeek Harness: automatic Cloudflare Access sign-in, CF_Authorization cookie injection, Cloudflare-aware model discovery, request headers, and key rotation.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
     "./package.json": "./package.json",
-    "./icon": "./icon.svg"
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json"
   },
   "files": [
     "lib",
+    "locale",
     "plugin",
+    "windows",
     "cordis.patch.yml",
     "patches",
     "install.mjs",
@@ -25,7 +28,7 @@
     "AGENTS.md"
   ],
   "scripts": {
-    "test": "node --check lib/index.js && node --check lib/client.js && node --check plugin/llm-pi-ai.mjs && node --check plugin/cloudflare-ztna.mjs && node test-rotation.mjs && node test-cloudflare-ztna.mjs && echo OK"
+    "test": "node --check lib/index.js && node --check lib/client.js && node --check plugin/llm-pi-ai.mjs && node --check plugin/cloudflare-ztna.mjs && node test-rotation.mjs && node test-cloudflare-ztna.mjs && node test-regression.mjs && echo OK"
   },
   "keywords": [
     "deepseek-harness",
@@ -38,7 +41,10 @@
     "key-rotation",
     "round-robin",
     "cloudflare-access",
+    "cloudflare-ztna",
+    "cloudflare-tunnel",
     "ztna",
+    "windows-installer",
     "opencode",
     "user-agent",
     "zen"

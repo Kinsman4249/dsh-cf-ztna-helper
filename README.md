@@ -1,14 +1,23 @@
-# dsh-cf-ztna-helper
+# Cloudflare ZTNA Helper
 
-Cloudflare Access (ZTNA) sign-in and request-header tools for DeepSeek Harness.
+Connect DeepSeek Harness to Cloudflare Access protected `/v1/` endpoints without token copying or manual header setup.
 
-`dsh-cf-ztna-helper` makes DeepSeek Harness work smoothly with LLM endpoints protected by Cloudflare Access. It detects Access challenges, injects the right `CF_Authorization` cookie, opens the `cloudflared` browser sign-in automatically, and keeps the official `llm-pi-ai` adapter intact. It also restores custom `User-Agent` headers, rotates multiple API keys round-robin, and exposes per-provider retry policy controls.
+Cloudflare ZTNA Helper (`@Kinsman4249/dsh-cf-ztna-helper`) detects Cloudflare Access challenges, injects `CF_Authorization`, opens the cloudflared browser sign-in automatically, and refreshes tokens in the background. It also handles model discovery, custom request headers, key rotation, and per-provider retry policy while keeping the official `llm-pi-ai` adapter intact.
 
-Package: `@Kinsman4249/dsh-cf-ztna-helper`. Upstream fork source: [xsluck/dsh-llm-pi-ai-headers](https://github.com/xsluck/dsh-llm-pi-ai-headers). Repository: [Kinsman4249/dsh-llm-pi-ai-headers](https://github.com/Kinsman4249/dsh-llm-pi-ai-headers).
+Repository: [Kinsman4249/dsh-llm-pi-ai-headers](https://github.com/Kinsman4249/dsh-llm-pi-ai-headers). Package: `@Kinsman4249/dsh-cf-ztna-helper`.
+
+## Connect in three steps
+
+1. Install the plugin and cloudflared with the one-command bootstrap, the Windows self-extracting installer, or `dsh plugin add`. Restart DSH and hard-refresh the browser.
+2. Open Settings -> Model Extensions. With no providers configured, the plugin shows the first-ZTNA onboarding card.
+3. Paste your protected `/v1/` base URL, click Check endpoint, finish the browser sign-in if prompted, then add the custom provider on the Models page with the same URL and API key. Requests now carry the Access cookie automatically.
 
 ## Why you will like it
 
+- **Easy first connection.** The Model Extensions onboarding card checks your `/v1/` endpoint, starts browser sign-in when needed, and tells you when it is ready.
+- **One-command setup.** The bootstrap scripts and Windows self-extracting installer handle cloudflared and plugin installation for you.
 - **Zero token copying.** Sign in through Cloudflare once; the plugin reads the newest token file on every request, checks expiry, and renews sign-in automatically.
+- **Browser sign-in opens automatically.** The cloudflared login page opens on the first challenge, with a working cached binary path when cloudflared is not on PATH.
 - **Works where it matters.** Automatic sign-in covers normal LLM requests, the Models page "Fetch available models" probe, and the optional pollmodels hook.
 - **Safe by default.** Plain OpenAI-compatible endpoints are never treated as ZTNA. No token or API key is stored in package files or configuration.
 - **Official adapter stays intact.** Stream parsing, reasoning pass-back, tool calls, context windows, and retries remain the official `llm-pi-ai` implementation.
@@ -53,11 +62,22 @@ curl -fsSL https://raw.githubusercontent.com/Kinsman4249/dsh-llm-pi-ai-headers/m
 $env:DSH_DRY_RUN = '1'; irm https://raw.githubusercontent.com/Kinsman4249/dsh-llm-pi-ai-headers/main/bootstrap.ps1 | iex
 ```
 
+### Windows self-extracting installer
+
+[GitHub Releases](https://github.com/Kinsman4249/dsh-llm-pi-ai-headers/releases) also include Windows self-extracting installers for x64 and x86 (`dsh-cf-ztna-helper-windows-x64-setup.exe` and `dsh-cf-ztna-helper-windows-x86-setup.exe`). They:
+
+- Run as the current user without admin rights. Launching the installer as administrator is optional if you want an elevated run.
+- Look for an existing DeepSeek Harness installation and cloudflared first.
+- If DeepSeek Harness is missing, offer to download and run the official Windows installer from [download.deepseek.com](https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe). If that installer needs elevation, the setup script asks before retrying with RunAs.
+- Pin the DeepSeek Harness installer to the tested `0.4.0-rc.1` Windows x64 build by checking SHA-512 `7acc00c3b128c470d74b4d3631587f3736408df2183c689a0c2c49dc497341ea6c1ac6a56d01cf6d59c1fddb2b97d43db464ed5d919a1ca151db2479d85a4a55` before running it. If the official latest installer changes, setup refuses to run an untested version until the pin is reviewed and updated.
+- If cloudflared is missing, offer to install the bundled, SHA-256-verified cloudflared executable under `%LOCALAPPDATA%\Programs\dsh-cf-ztna-helper` and add that directory to the user PATH, so no admin rights are needed.
+- Install the plugin package into the selected DSH profile with `dsh plugin --profile PROFILE add file:INSTALL_DIR` when the `dsh` command and profile exist.
+
 After it finishes, restart DSH and hard-refresh the browser. The Cloudflare Access sign-in opens automatically on the first challenged request, including the Models page "Fetch available models" probe.
 
 ## Does cloudflared need to be cloned from the repo?
 
-No. No cloudflared binary is bundled in this repository or cloned from it as part of setup.
+No. No cloudflared binary is cloned from this repository as part of setup. The Windows self-extracting installer bundles the verified Windows cloudflared executable; the source archives do not contain a cloudflared binary.
 
 The plugin downloads cloudflared automatically for supported Windows, macOS, and Linux platforms when no installed binary is found. The runtime resolution order is:
 
@@ -192,6 +212,17 @@ The built-in Models page probe lives inside `app.asar` and cannot be patched thr
 
 On Linux, cloudflared opens the browser through `xdg-open`, which honors `BROWSER`. If `BROWSER` names a missing command, the plugin repairs it for the cloudflared child from installed browser candidates (`brave`, `chromium`, `google-chrome`, `firefox`, and related names) and reports the change.
 
+### First ZTNA endpoint onboarding
+
+When no providers are configured, Model Extensions shows a guided card instead of an empty message:
+
+1. Enter the base URL of a Cloudflare Access protected `/v1/` endpoint and click Check endpoint.
+2. The plugin derives the hostname, login URL, and token glob, reports the Access token state, and probes the derived `/models` endpoint when a valid token exists.
+3. If the token is missing or expired, click Start Cloudflare Access sign-in and finish the sign-in in the browser.
+4. Check again until the endpoint is ready, then add a custom provider on the Models page with the same base URL and API key.
+
+The loopback-only bridge route `POST /api/dsh-cf-ztna-helper/cloudflare-onboarding` accepts JSON `{ "baseURL": "https://HOSTNAME/v1/" }` and returns HTTP 200 `{ ok: true, value: { baseURL, hostname, loginUrl, tokenGlob, token, endpoint, ready } }`, or HTTP 200 `{ ok: false, code: "invalid-base-url", message }`. Malformed JSON is HTTP 400, non-loopback 403, and non-POST 405. It never exposes token values.
+
 ### Cordis service, bridge route, and pollmodels
 
 - The plugin registers the optional Cordis service `llmPiAiHeadersCloudflare` with `ensureLogin({ baseURL })`, `detectChallenge`, `ztnaFromBaseURL`, and `cookieForHostname`. `ensureLogin` starts or joins the per-hostname login and returns promptly with `{ ok, code, message }`, plus optional `binary`, `binarySource`, and `browserNote` details. In-process plugins can use it to trigger the same sign-in.
@@ -226,9 +257,24 @@ Keep the main key on the Models page (credential store) and put only backup keys
 
 - No token or API key belongs in package files. The bridge routes are loopback-only and never expose token values.
 - Before running code from a new npm, Git, or downloaded version, review newly added code for unexpected network calls, credential logging, or process execution. Apply the same review before first running any auto-downloaded cloudflared binary.
+- Review every upstream update for malware and telemetry before bumping pins. Upstream xsluck/dsh-llm-pi-ai-headers stays pinned at `0.6.0`; do not auto-update it.
 - The bootstrap scripts download only official Cloudflare GitHub release assets, verify the pinned SHA-256, install only under your home directory, and need no admin rights.
 - Cloudflare publishes no release checksums file. See [cloudflare/cloudflared issue #1617](https://github.com/cloudflare/cloudflared/issues/1617). The pinned digests above are the integrity check.
-- The upstream fork [xsluck/dsh-llm-pi-ai-headers](https://github.com/xsluck/dsh-llm-pi-ai-headers) is pinned at package version `0.6.0`. Local fork changes are listed in [CHANGELOG.md](CHANGELOG.md) and handoff notes.
+- The upstream project [xsluck/dsh-llm-pi-ai-headers](https://github.com/xsluck/dsh-llm-pi-ai-headers) is pinned at package version `0.6.0`. Project changes are listed in [CHANGELOG.md](CHANGELOG.md) and handoff notes.
+
+### Pinned components
+
+| Component | Pinned version | Verification |
+|---|---|---|
+| cloudflared | `2026.12.2` | SHA-256 digests in the table above; runtime and bootstrap abort on mismatch |
+| DeepSeek Harness desktop | `0.4.0-rc.1` (tested on macOS/Linux with DSH 0.4.0-rc.1) | Windows x64 official installer SHA-512 `7acc00c3b128c470d74b4d3631587f3736408df2183c689a0c2c49dc497341ea6c1ac6a56d01cf6d59c1fddb2b97d43db464ed5d919a1ca151db2479d85a4a55`; enforced by `windows/install.ps1` |
+| upstream plugin project | `0.6.0` | reviewed and kept pinned; do not auto-update |
+
+### Telemetry and privacy
+
+- DeepSeek Harness: install the companion [dsh-no-telemetry](https://github.com/Kinsman4249/dsh-no-telemetry) bundle (`dsh plugin --profile PROFILE add github:Kinsman4249/dsh-no-telemetry`) to turn off telemetry, session-log upload, plugin inventory, and identifying headers. For a quick environment-only opt-out, set any non-empty `DSH_TELEMETRY_DISABLED` value; `DSH_TELEMETRY_MODE` can select `DISABLED`, `FEEDBACK_ONLY`, `FEEDBACK`, or `PRODUCT`. The environment switches do not cover every stock DSH upload path, so the bundle is recommended.
+- cloudflared: open source under Apache License 2.0 ([cloudflare/cloudflared](https://github.com/cloudflare/cloudflared)). The pinned `2026.12.2` client initializes Sentry telemetry with a hardcoded DSN for its `access` and `tunnel` commands. This version has no CLI flag or environment variable that disables it; `--no-autoupdate` only disables periodic update checks/restarts, and `--management-diagnostics=false` disables local diagnostics/metrics endpoints. Upstream issue [cloudflare/cloudflared#1298](https://github.com/cloudflare/cloudflared/issues/1298) requests an opt-out. If telemetry-free cloudflared is required, patch or rebuild it from source.
+- Re-check telemetry and malware behavior on every upstream version bump; this project cannot track upstream continuously, so pins are updated only after review.
 
 ## Compatibility
 
@@ -236,7 +282,7 @@ Tested DeepSeek Harness versions and the release or branch to use:
 
 | DSH version | Release or branch | Verification notes |
 |---|---|---|
-| `0.4.0-rc.1` | `main`, release `v0.11.0` (fork package `0.8.0`; upstream pin `0.6.0`) | DSH 0.4.0-rc.1 testing: macOS live verification plus unit tests; Windows/Linux live runs not yet verified |
+| `0.4.0-rc.1` | `main`, release `v0.11.0` (package `0.8.0`; upstream pin `0.6.0`) | DSH 0.4.0-rc.1 testing: macOS live verification plus unit tests; Windows/Linux live runs not yet verified |
 
 ## Troubleshooting
 
@@ -248,4 +294,8 @@ Tested DeepSeek Harness versions and the release or branch to use:
 
 ## License and attribution
 
-MIT. Forked from [xsluck/dsh-llm-pi-ai-headers](https://github.com/xsluck/dsh-llm-pi-ai-headers) and maintained by Kinsman4249.
+MIT. Maintained by Kinsman4249.
+
+## Third-party attribution
+
+Cloudflare ZTNA Helper is built on the pinned upstream project [xsluck/dsh-llm-pi-ai-headers](https://github.com/xsluck/dsh-llm-pi-ai-headers) (package `0.6.0`) and uses Cloudflare's open-source cloudflared client. Cloudflare and DeepSeek names and logos belong to their respective owners. Project history is in [CHANGELOG.md](CHANGELOG.md) and handoff notes.

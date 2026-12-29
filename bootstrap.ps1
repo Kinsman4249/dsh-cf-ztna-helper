@@ -46,15 +46,15 @@ param(
     throw "Error: $Message"
   }
 
-  $isWindows = ($env:OS -eq 'Windows_NT')
-  if (-not $isWindows) {
+  $onWindows = ($env:OS -eq 'Windows_NT')
+  if (-not $onWindows) {
     try {
-      $isWindows = [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
+      $onWindows = [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
     } catch {
-      $isWindows = $false
+      $onWindows = $false
     }
   }
-  if (-not $isWindows) {
+  if (-not $onWindows) {
     Fail 'bootstrap.ps1 supports Windows only. On macOS or Linux use bootstrap.sh.'
   }
 
@@ -184,7 +184,7 @@ param(
     $actual = (Get-FileHash -LiteralPath $tempFile -Algorithm SHA256).Hash.ToLowerInvariant()
     $expected = $sha256.ToLowerInvariant()
     if ($actual -ne $expected) {
-      Fail "SHA-256 mismatch for $asset: expected $expected, got $actual. Aborting; nothing was installed."
+      Fail "SHA-256 mismatch for ${asset}: expected $expected, got $actual. Aborting; nothing was installed."
     }
 
     Write-Step "Installing portable cloudflared to $target..."
