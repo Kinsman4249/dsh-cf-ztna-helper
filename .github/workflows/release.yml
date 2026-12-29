@@ -502,9 +502,11 @@ jobs:
           }
           Write-Host "Using makensis: $makensis"
           $common = @("/DVERSION=$version")
-          & $makensis @common '/DARCH=x64' '/DCLOUDFLARED=build/windows/cloudflared-windows-amd64.exe' '/DSHA256=6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264' 'windows/dsh-cf-ztna-helper.nsi'
+          $cloudflaredX64 = (Resolve-Path 'build/windows/cloudflared-windows-amd64.exe').Path
+          $cloudflaredX86 = (Resolve-Path 'build/windows/cloudflared-windows-386.exe').Path
+          & $makensis @common '/DARCH=x64' "/DCLOUDFLARED=$cloudflaredX64" '/DSHA256=6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264' 'windows/dsh-cf-ztna-helper.nsi'
           if ($LASTEXITCODE -ne 0) { throw "makensis failed for x64 with exit code $LASTEXITCODE" }
-          & $makensis @common '/DARCH=x86' '/DCLOUDFLARED=build/windows/cloudflared-windows-386.exe' '/DSHA256=017709a6d7e6bebb1e6691a0e856002a78ba1431531a31495ce85a04c69305b1' 'windows/dsh-cf-ztna-helper.nsi'
+          & $makensis @common '/DARCH=x86' "/DCLOUDFLARED=$cloudflaredX86" '/DSHA256=017709a6d7e6bebb1e6691a0e856002a78ba1431531a31495ce85a04c69305b1' 'windows/dsh-cf-ztna-helper.nsi'
           if ($LASTEXITCODE -ne 0) { throw "makensis failed for x86 with exit code $LASTEXITCODE" }
           Get-ChildItem dist | Format-Table Name, Length
 
