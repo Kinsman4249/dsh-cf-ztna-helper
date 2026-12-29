@@ -4,6 +4,22 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-28
+
+### Added
+
+- Wrapped `ctx.llm.discoverModels` for the `llm-pi-ai` namespace so Cloudflare Access endpoints received the newest `CF_Authorization` cookie with `Accept-Encoding: identity`, challenge detection, browser sign-in, and an actionable error naming the hostname and manual login command instead of `did not answer with JSON`; unknown endpoints that answered with an Access challenge were learned and handled the same way, while plain endpoints and other namespaces kept the original discovery path.
+- Added dynamic selected-provider tunnel checks: the Model Extensions tunnel card and `/cloudflare-check` followed the provider selected in the UI, derived that provider's tunnel endpoint, counted installed or verified cached cloudflared via `cachedCloudflaredPath`, and skipped non-applicable launch agent checks off macOS; local metrics/origin were required only when `originUrl` was explicitly configured.
+
+### Changed
+
+- Renamed the package and plugin identity to `@Kinsman4249/dsh-cf-ztna-helper` / `dsh-cf-ztna-helper` and updated the cordis row id/name, client module id, bridge prefix to `/api/dsh-cf-ztna-helper`, logs, installer messages, and docs; the README was rewritten as marketing-facing Markdown with no HTML and states cloudflared is auto-downloaded for supported Windows/macOS/Linux targets rather than cloned from the repo. GitHub repository URLs still point at `Kinsman4249/dsh-llm-pi-ai-headers` until the remote is renamed.
+- Removed hardcoded `omlx-tunnel`/`inference.ethanantonio.com`/`127.0.0.1:8000` defaults from `ACCESS_DEFAULTS`; request-path and discovery selection picked the first configured provider with an Access token or learned challenge unless `cloudflareAccess.provider` was explicit.
+
+### Fixed
+
+- Distinguished installed and auto-downloaded cloudflared through `resolveCloudflaredInfo`, used the resolved binary path in manual fallback commands so a cached download ran even when `cloudflared` was not on PATH, and repaired an invalid Linux `BROWSER` value for the cloudflared child from installed browser candidates while reporting the note; `ensureCloudflareLogin` results included optional `binary`, `binarySource`, and `browserNote` fields.
+
 ## [0.10.0] - 2026-12-28
 
 ### Added
