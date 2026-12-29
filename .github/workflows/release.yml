@@ -470,19 +470,37 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $version = '${{ needs.prepare.outputs.tag }}' -replace '^v',''
-          $makensisCandidates = @()
-          $makensisCommand = Get-Command makensis -ErrorAction SilentlyContinue
-          if ($makensisCommand) {
-            if ($makensisCommand.Source) { $makensisCandidates += $makensisCommand.Source }
-            if ($makensisCommand.Path) { $makensisCandidates += $makensisCommand.Path }
+          function Find-Makensis {
+            $candidates = @()
+            $command = Get-Command makensis -ErrorAction SilentlyContinue
+            if ($command) {
+              if ($command.Source) { $candidates += $command.Source }
+              if ($command.Path) { $candidates += $command.Path }
+            }
+            foreach ($root in @(${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:ChocolateyInstall)) {
+              if ($root) {
+                $candidates += (Join-Path $root 'NSIS\makensis.exe')
+                $candidates += (Join-Path $root 'bin\makensis.exe')
+              }
+            }
+            $candidates += 'C:\ProgramData\chocolatey\bin\makensis.exe'
+            $found = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+            if (-not $found) {
+              $found = Get-ChildItem -Path 'C:\Program Files (x86)','C:\Program Files','C:\ProgramData\chocolatey' -Filter 'makensis.exe' -Recurse -ErrorAction SilentlyContinue |
+                Select-Object -First 1 -ExpandProperty FullName
+            }
+            return $found
           }
-          foreach ($root in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
-            if ($root) { $makensisCandidates += (Join-Path $root 'NSIS\makensis.exe') }
-          }
-          $makensis = $makensisCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+          $makensis = Find-Makensis
           if (-not $makensis) {
-            throw 'makensis was not found on PATH or under Program Files (x86)\NSIS\makensis.exe'
+            Write-Host 'NSIS makensis not found; installing NSIS 3.10 with Chocolatey...'
+            choco install nsis --version=3.10 -y --no-progress
+            $makensis = Find-Makensis
           }
+          if (-not $makensis) {
+            throw 'makensis was not found after NSIS installation'
+          }
+          Write-Host "Using makensis: $makensis"
           $common = @("/DVERSION=$version")
           & $makensis @common '/DARCH=x64' '/DCLOUDFLARED=build/windows/cloudflared-windows-amd64.exe' '/DSHA256=6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264' 'windows/dsh-cf-ztna-helper.nsi'
           if ($LASTEXITCODE -ne 0) { throw "makensis failed for x64 with exit code $LASTEXITCODE" }
