@@ -4,6 +4,13 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-29
+
+### Changed
+
+- Regression-tested on DSH 0.4.0-rc.2 macOS desktop on 2026-12-29 and added the rc.2 row to the README compatibility table.
+- Updated the DeepSeek Harness pin to 0.4.0-rc.2 in package.json, pnpm release-age excludes, windows/install.ps1 (installer version and SHA-512), README/AGENTS pins, and regression tests.
+
 ## [0.13.0] - 2026-12-29
 
 ### Added
