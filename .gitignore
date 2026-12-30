@@ -7,3 +7,4 @@ handoff.md
 undo.md
 .DS_Store
 node_modules
+.pnpm-store/

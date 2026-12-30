@@ -17,8 +17,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $DshInstallerUrl = 'https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe'
-$DshPinnedVersion = '0.4.0-rc.1'
-$DshPinnedSha512 = '7acc00c3b128c470d74b4d3631587f3736408df2183c689a0c2c49dc497341ea6c1ac6a56d01cf6d59c1fddb2b97d43db464ed5d919a1ca151db2479d85a4a55'
+$DshPinnedVersion = '0.4.0-rc.2'
+$DshPinnedSha512 = '52b4da23b4df0077a72bcf1ca2f7f6228c55bc58c59e47db7a84ae1508de1a6fb4103853ef959a96660f68f0e3b7bf1a7cc332106f3ba89fcc64717ee736d154'
 
 function Write-Step([string]$Message) {
   Write-Host "[dsh-cf-ztna-helper] $Message"

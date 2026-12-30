@@ -12,8 +12,8 @@ function read(relativePath) {
 
 test('Windows installer scripts contain the pinned components and expected behavior', () => {
   const install = read('./windows/install.ps1')
-  assert.match(install, /\$DshPinnedVersion = '0\.4\.0-rc\.1'/)
-  assert.match(install, /7acc00c3b128c470d74b4d3631587f3736408df2183c689a0c2c49dc497341ea6c1ac6a56d01cf6d59c1fddb2b97d43db464ed5d919a1ca151db2479d85a4a55/)
+  assert.match(install, /\$DshPinnedVersion = '0\.4\.0-rc\.2'/)
+  assert.match(install, /52b4da23b4df0077a72bcf1ca2f7f6228c55bc58c59e47db7a84ae1508de1a6fb4103853ef959a96660f68f0e3b7bf1a7cc332106f3ba89fcc64717ee736d154/)
   assert.match(install, /https:\/\/download\.deepseek\.com\/desktop\/dsh-latest-windows-x64\.exe/)
   assert.match(install, /function Find-DshCli/)
   assert.match(install, /function Test-DshInstalled/)
@@ -69,7 +69,7 @@ test('README and AGENTS document pins, telemetry, and the companion no-telemetry
   assert.match(readme, /DSH_TELEMETRY_MODE/)
   assert.match(readme, /Sentry/)
   assert.match(readme, /cloudflared#1298/)
-  assert.match(readme, /7acc00c3b128c470d74b4d3631587f3736408df2183c689a0c2c49dc497341ea6c1ac6a56d01cf6d59c1fddb2b97d43db464ed5d919a1ca151db2479d85a4a55/)
+  assert.match(readme, /52b4da23b4df0077a72bcf1ca2f7f6228c55bc58c59e47db7a84ae1508de1a6fb4103853ef959a96660f68f0e3b7bf1a7cc332106f3ba89fcc64717ee736d154/)
   assert.match(readme, /Pinned components/)
   assert.match(readme, /Cloudflare ZTNA Helper/)
   assert.match(readme, /Connect in three steps/)

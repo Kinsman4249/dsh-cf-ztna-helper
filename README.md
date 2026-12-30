@@ -69,7 +69,7 @@ $env:DSH_DRY_RUN = '1'; irm https://raw.githubusercontent.com/Kinsman4249/dsh-cf
 - Run as the current user without admin rights. Launching the installer as administrator is optional if you want an elevated run.
 - Look for an existing DeepSeek Harness installation and cloudflared first.
 - If DeepSeek Harness is missing, offer to download and run the official Windows installer from [download.deepseek.com](https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe). If that installer needs elevation, the setup script asks before retrying with RunAs.
-- Pin the DeepSeek Harness installer to the tested `0.4.0-rc.1` Windows x64 build by checking SHA-512 `7acc00c3b128c470d74b4d3631587f3736408df2183c689a0c2c49dc497341ea6c1ac6a56d01cf6d59c1fddb2b97d43db464ed5d919a1ca151db2479d85a4a55` before running it. If the official latest installer changes, setup refuses to run an untested version until the pin is reviewed and updated.
+- Pin the DeepSeek Harness installer to the tested `0.4.0-rc.2` Windows x64 build by checking SHA-512 `52b4da23b4df0077a72bcf1ca2f7f6228c55bc58c59e47db7a84ae1508de1a6fb4103853ef959a96660f68f0e3b7bf1a7cc332106f3ba89fcc64717ee736d154` before running it. If the official latest installer changes, setup refuses to run an untested version until the pin is reviewed and updated.
 - If cloudflared is missing, offer to install the bundled, SHA-256-verified cloudflared executable under `%LOCALAPPDATA%\Programs\dsh-cf-ztna-helper` and add that directory to the user PATH, so no admin rights are needed.
 - Install the plugin package into the selected DSH profile with `dsh plugin --profile PROFILE add file:INSTALL_DIR` when the `dsh` command and profile exist.
 
@@ -268,7 +268,7 @@ Keep the main key on the Models page (credential store) and put only backup keys
 | Component | Pinned version | Verification |
 |---|---|---|
 | cloudflared | `2026.12.2` | SHA-256 digests in the table above; runtime and bootstrap abort on mismatch |
-| DeepSeek Harness desktop | `0.4.0-rc.1` (tested on macOS/Linux with DSH 0.4.0-rc.1) | Windows x64 official installer SHA-512 `7acc00c3b128c470d74b4d3631587f3736408df2183c689a0c2c49dc497341ea6c1ac6a56d01cf6d59c1fddb2b97d43db464ed5d919a1ca151db2479d85a4a55`; enforced by `windows/install.ps1` |
+| DeepSeek Harness desktop | `0.4.0-rc.2` (tested on macOS with DSH 0.4.0-rc.2) | Windows x64 official installer SHA-512 `52b4da23b4df0077a72bcf1ca2f7f6228c55bc58c59e47db7a84ae1508de1a6fb4103853ef959a96660f68f0e3b7bf1a7cc332106f3ba89fcc64717ee736d154`; enforced by `windows/install.ps1` |
 | upstream plugin project | `0.6.0` | reviewed and kept pinned; do not auto-update |
 
 ### Telemetry and privacy
@@ -283,6 +283,7 @@ Tested DeepSeek Harness versions and the release or branch to use:
 
 | DSH version | Release or branch | Verification notes |
 |---|---|---|
+| `0.4.0-rc.2` | `main` (package `0.8.0`; upstream pin `0.6.0`) | macOS desktop 2026-12-29: syntax checks, 30 rotation + 36 ZTNA + 9 regression tests pass; loopback `describe` HTTP 200 and `cloudflare-check` summary `ready` (cloudflared 2026.12.2, launch agent running, 4 HA connections, token valid); row active |
 | `0.4.0-rc.1` | `main`, release `v0.12.0` (package `0.12.0`; upstream pin `0.6.0`) | DSH 0.4.0-rc.1 testing: macOS live verification plus unit tests; Windows/Linux live runs not yet verified |
 
 ## Troubleshooting
