@@ -233,3 +233,17 @@ test('package test script runs the regression suite and includes Windows files',
   assert.match(pkg.scripts.test, /node test-regression\.mjs/)
   assert.ok(pkg.files.includes('windows'))
 })
+
+test('package accepts DSH 0.4.0-rc.1 and 0.4.0-rc.2', () => {
+  const pkg = JSON.parse(read('./package.json'))
+  assert.equal(pkg.engines.dsh, '^0.4.0-rc.1')
+  for (const name of [
+    '@deepseek-ai/dsh-launch-environment',
+    '@deepseek-ai/dsh-llm',
+    '@deepseek-ai/dsh-llm-pi-ai',
+    '@deepseek-ai/dsh-settings'
+  ]) {
+    assert.equal(pkg.peerDependencies[name], '^0.4.0-rc.1')
+  }
+  assert.match(read('./README.md'), /engines\.dsh.*\^0\.4\.0-rc\.1/)
+})
