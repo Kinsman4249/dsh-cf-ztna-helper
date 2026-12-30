@@ -304,8 +304,7 @@ function Install-DshOfficial {
   }
 }
 
-function Get-DshProfileName {
-  if (-not [string]::IsNullOrWhiteSpace($env:DSH_PROFILE)) { return $env:DSH_PROFILE }
+function Get-DshHome {
   $dshHome = $env:DSH_HOME
   if ([string]::IsNullOrWhiteSpace($dshHome)) {
     $userProfile = [Environment]::GetEnvironmentVariable('USERPROFILE')
@@ -313,6 +312,12 @@ function Get-DshProfileName {
       $dshHome = Join-Path $userProfile '.dsh'
     }
   }
+  return $dshHome
+}
+
+function Get-DshProfileName {
+  if (-not [string]::IsNullOrWhiteSpace($env:DSH_PROFILE)) { return $env:DSH_PROFILE }
+  $dshHome = Get-DshHome
   if (-not [string]::IsNullOrWhiteSpace($dshHome)) {
     if (Test-Path -LiteralPath (Join-Path $dshHome 'profiles\desktop') -PathType Container) { return 'desktop' }
     if (Test-Path -LiteralPath (Join-Path $dshHome 'profiles\web') -PathType Container) { return 'web' }
@@ -333,6 +338,24 @@ function Install-Plugin {
   }
   $pluginSource = $PluginDir
   if ([string]::IsNullOrWhiteSpace($pluginSource)) { $pluginSource = $InstallDir }
+  $requiredFiles = @(
+    'package.json',
+    'cordis.patch.yml',
+    'lib\index.js',
+    'lib\client.js',
+    'locale\en.json',
+    'plugin\llm-pi-ai.mjs',
+    'plugin\cloudflare-ztna.mjs'
+  )
+  $missing = @()
+  foreach ($relative in $requiredFiles) {
+    if (-not (Test-Path -LiteralPath (Join-Path $pluginSource $relative) -PathType Leaf)) {
+      $missing += $relative
+    }
+  }
+  if ($missing.Count -gt 0) {
+    throw "Plugin source at $pluginSource is incomplete (missing: $($missing -join ', ')). Reinstall with the current Windows installer so lib, locale, plugin, and patches are present, then rerun setup."
+  }
   $pluginSpec = 'file:' + ($pluginSource -replace '\\', '/')
   if ($DryRun) {
     Write-Step "[dry-run] $dshCli plugin --profile $profileName add $pluginSpec"
@@ -343,6 +366,13 @@ function Install-Plugin {
   $exitCode = $LASTEXITCODE
   if ($null -ne $exitCode -and $exitCode -ne 0) {
     throw "DSH plugin install failed with exit code $exitCode."
+  }
+  $dshHome = Get-DshHome
+  if (-not [string]::IsNullOrWhiteSpace($dshHome)) {
+    $installedIndex = Join-Path $dshHome "profiles\$profileName\node_modules\@Kinsman4249\dsh-cf-ztna-helper\lib\index.js"
+    if (-not (Test-Path -LiteralPath $installedIndex -PathType Leaf)) {
+      throw "DSH plugin install finished but $installedIndex is missing. Rerun the current Windows installer or reinstall the plugin."
+    }
   }
   return $true
 }

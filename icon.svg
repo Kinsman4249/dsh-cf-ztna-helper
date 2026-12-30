@@ -25,12 +25,8 @@
   </g>
   <g clip-path="url(#left-half)" filter="url(#shield-shadow)">
     <path d="M24 7L40 13V26C40 35 32 40 24 42C16 40 8 35 8 26V13Z" fill="none" stroke="#000000" stroke-width="3" stroke-linejoin="round"/>
-    <path d="M12 25H36" fill="none" stroke="#000000" stroke-width="3" stroke-linecap="round"/>
-    <path d="M29 18L36 25L29 32" fill="none" stroke="#000000" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
   <g clip-path="url(#right-half)" filter="url(#shield-shadow)">
     <path d="M24 7L40 13V26C40 35 32 40 24 42C16 40 8 35 8 26V13Z" fill="none" stroke="#F6821F" stroke-width="3" stroke-linejoin="round"/>
-    <path d="M12 25H36" fill="none" stroke="#F6821F" stroke-width="3" stroke-linecap="round"/>
-    <path d="M29 18L36 25L29 32" fill="none" stroke="#F6821F" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
 </svg>

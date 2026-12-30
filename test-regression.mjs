@@ -35,6 +35,14 @@ test('Windows installer scripts contain the pinned components and expected behav
   assert.match(nsis, /OutFile "\.\.\\dist\\dsh-cf-ztna-helper-windows-x86-setup\.exe"/)
   assert.match(nsis, /dsh-cf-ztna-helper-windows-x64-setup\.exe/)
   assert.match(nsis, /dsh-cf-ztna-helper-windows-x86-setup\.exe/)
+  assert.match(nsis, /SetOutPath "\$INSTDIR\\lib"\n  File \/r "\.\.\\lib\\\*\.\*"/)
+  assert.match(nsis, /SetOutPath "\$INSTDIR\\plugin"\n  File \/r "\.\.\\plugin\\\*\.\*"/)
+  assert.match(nsis, /SetOutPath "\$INSTDIR\\patches"\n  File \/r "\.\.\\patches\\\*\.\*"/)
+  assert.match(nsis, /SetOutPath "\$INSTDIR\\locale"\n  File \/r "\.\.\\locale\\\*\.\*"/)
+  assert.match(install, /Plugin source at \$pluginSource is incomplete/)
+  assert.match(install, /lib\\index\.js/)
+  assert.match(install, /locale\\en\.json/)
+  assert.match(install, /installedIndex = Join-Path \$dshHome/)
 })
 
 test('bootstrap.ps1 avoids PowerShell parser hazards fixed for Windows', () => {
@@ -92,7 +100,7 @@ test('plugin friendly name and descriptions match package and locale metadata', 
   assert.ok(pkg.files.includes('locale'))
 })
 
-test('icon combines the Cloudflare and DeepSeek marks with the shielded arrow overlay', () => {
+test('icon combines the Cloudflare and DeepSeek marks with a split-color shield outline', () => {
   const icon = read('./icon.svg')
   assert.match(icon, /M16\.5088 16\.8447/)
   assert.match(icon, /M23\.748 4\.651/)
@@ -108,6 +116,9 @@ test('icon combines the Cloudflare and DeepSeek marks with the shielded arrow ov
   assert.match(icon, /fill="none" stroke="#F6821F" stroke-width="3"/)
   assert.match(icon, /filter id="shield-shadow"/)
   assert.match(icon, /feDropShadow/)
+  assert.match(icon, /M24 7L40 13V26C40 35 32 40 24 42C16 40 8 35 8 26V13Z/)
+  assert.doesNotMatch(icon, /M12 25H36/)
+  assert.doesNotMatch(icon, /M29 18L36 25L29 32/)
 })
 
 test('client empty state renders the first-ZTNA onboarding flow', () => {

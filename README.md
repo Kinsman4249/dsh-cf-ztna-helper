@@ -71,7 +71,7 @@ $env:DSH_DRY_RUN = '1'; irm https://raw.githubusercontent.com/Kinsman4249/dsh-cf
 - If DeepSeek Harness is missing, offer to download and run the official Windows installer from [download.deepseek.com](https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe). If that installer needs elevation, the setup script asks before retrying with RunAs.
 - Pin the DeepSeek Harness installer to the tested `0.4.0-rc.2` Windows x64 build by checking SHA-512 `52b4da23b4df0077a72bcf1ca2f7f6228c55bc58c59e47db7a84ae1508de1a6fb4103853ef959a96660f68f0e3b7bf1a7cc332106f3ba89fcc64717ee736d154` before running it. If the official latest installer changes, setup refuses to run an untested version until the pin is reviewed and updated.
 - If cloudflared is missing, offer to install the bundled, SHA-256-verified cloudflared executable under `%LOCALAPPDATA%\Programs\dsh-cf-ztna-helper` and add that directory to the user PATH, so no admin rights are needed.
-- Install the plugin package into the selected DSH profile with `dsh plugin --profile PROFILE add file:INSTALL_DIR` when the `dsh` command and profile exist.
+- Install the plugin package into the selected DSH profile with `dsh plugin --profile PROFILE add file:INSTALL_DIR` when the `dsh` command and profile exist; setup verifies that `lib/`, `locale/`, `plugin/`, and `patches/` are present before and after the install.
 
 After it finishes, restart DSH and hard-refresh the browser. The Cloudflare Access sign-in opens automatically on the first challenged request, including the Models page "Fetch available models" probe.
 
