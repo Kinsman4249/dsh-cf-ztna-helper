@@ -4,6 +4,16 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.13.3] - 2026-12-30
+
+### Removed
+
+- Removed the central arrow overlay from `icon.svg` so the split-color shield outline no longer obscures the Cloudflare cloud and DeepSeek whale.
+
+### Fixed
+
+- Fixed the Windows self-extracting installer so `lib/`, `plugin/`, `patches/`, and `locale/` are installed as subdirectories instead of being flattened into the install root, which left the installed plugin missing `lib/index.js`; `windows/install.ps1` now checks the required plugin files before and after `dsh plugin add`.
+
 ## [0.13.2] - 2026-12-29
 
 ### Changed
