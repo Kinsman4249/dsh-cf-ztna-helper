@@ -4,9 +4,15 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-30
+
 ### Changed
 
 - Refreshed the package, locale, and GitHub repository description to a benefit-led blurb and replaced legacy npm keywords and GitHub topics with focused discovery tags for DeepSeek Harness, Cloudflare Access and ZTNA, cloudflared, LLM endpoints, request headers, API key rotation, and model discovery.
+
+### Fixed
+
+- Fixed the Windows installer's DeepSeek Harness bootstrap: the official installer now runs silently (`/S`) so it auto-closes without launching DeepSeek Harness, and setup initializes the desktop profile headlessly before registering the plugin, removing the need to close DSH before setup can proceed.
 
 ## [0.14.0] - 2026-12-30
 
