@@ -4,6 +4,8 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-29
+
 ### Changed
 
 - Documented the `linux-0.4` compatibility branch for DSH 0.4.0-rc.1, refreshed the rc.1 README compatibility row for Linux web testing, and recorded the rc.1 live check results.
