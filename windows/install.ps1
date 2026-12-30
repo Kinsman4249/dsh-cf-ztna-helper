@@ -19,6 +19,11 @@ $ProgressPreference = 'SilentlyContinue'
 $DshInstallerUrl = 'https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe'
 $DshPinnedVersion = '0.4.0-rc.2'
 $DshPinnedSha512 = '52b4da23b4df0077a72bcf1ca2f7f6228c55bc58c59e47db7a84ae1508de1a6fb4103853ef959a96660f68f0e3b7bf1a7cc332106f3ba89fcc64717ee736d154'
+$CloudflaredPinnedVersion = '2026.12.2'
+$CloudflaredPinnedSha256 = @{
+  'cloudflared-windows-amd64.exe' = '6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264'
+  'cloudflared-windows-386.exe' = '017709a6d7e6bebb1e6691a0e856002a78ba1431531a31495ce85a04c69305b1'
+}
 
 function Write-Step([string]$Message) {
   Write-Host "[dsh-cf-ztna-helper] $Message"
@@ -219,6 +224,15 @@ function Add-UserPath([string]$Dir) {
   }
 }
 
+function Test-PinnedCloudflaredHash([string]$Hash) {
+  if ([string]::IsNullOrWhiteSpace($Hash)) { return $false }
+  $normalized = $Hash.ToLowerInvariant()
+  foreach ($pinned in $CloudflaredPinnedSha256.Values) {
+    if ($normalized -eq $pinned.ToLowerInvariant()) { return $true }
+  }
+  return $false
+}
+
 function Install-BundledCloudflared {
   $source = $BundledCloudflared
   if ([string]::IsNullOrWhiteSpace($source)) {
@@ -227,14 +241,21 @@ function Install-BundledCloudflared {
   if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
     throw "Bundled cloudflared was not found at $source."
   }
-  if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256)) {
-    $actual = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actual -ne $ExpectedSha256.ToLowerInvariant()) {
+  $expected = $ExpectedSha256.ToLowerInvariant()
+  if (-not [string]::IsNullOrWhiteSpace($expected) -and -not (Test-PinnedCloudflaredHash $expected)) {
+    throw "Bundled cloudflared SHA-256 $ExpectedSha256 does not match pinned cloudflared $CloudflaredPinnedVersion. Update windows/install.ps1 and the release workflow together."
+  }
+  $actual = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
+  if (-not [string]::IsNullOrWhiteSpace($expected)) {
+    if ($actual -ne $expected) {
       throw "SHA-256 mismatch for bundled cloudflared: expected $ExpectedSha256, got $actual. Aborting."
     }
+  } elseif (-not (Test-PinnedCloudflaredHash $actual)) {
+    throw "SHA-256 mismatch for bundled cloudflared: got $actual, which is not a pinned cloudflared $CloudflaredPinnedVersion digest. Aborting."
   }
   $target = Join-Path $InstallDir 'cloudflared.exe'
   if ($DryRun) {
+    Write-Step "[dry-run] verify bundled cloudflared against pinned $CloudflaredPinnedVersion SHA-256"
     Write-Step "[dry-run] install bundled cloudflared to $target"
     Write-Step "[dry-run] add $InstallDir to user PATH"
     return $target
@@ -251,11 +272,13 @@ function Install-BundledCloudflared {
   if ($sourceFull -ne $targetFull) {
     Copy-Item -LiteralPath $source -Destination $target -Force
   }
-  if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256)) {
-    $targetHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($targetHash -ne $ExpectedSha256.ToLowerInvariant()) {
+  $targetHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+  if (-not [string]::IsNullOrWhiteSpace($expected)) {
+    if ($targetHash -ne $expected) {
       throw "SHA-256 mismatch after copying cloudflared."
     }
+  } elseif (-not (Test-PinnedCloudflaredHash $targetHash)) {
+    throw "SHA-256 mismatch after copying cloudflared."
   }
   Add-UserPath $InstallDir
   Write-Step "Installed cloudflared at $target"
