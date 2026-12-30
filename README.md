@@ -284,7 +284,7 @@ Tested DeepSeek Harness versions and the release or branch to use:
 | DSH version | Release or branch | Verification notes |
 |---|---|---|
 | `0.4.0-rc.2` | `main` (package `0.8.0`; upstream pin `0.6.0`) | macOS desktop 2026-12-29: syntax checks, 30 rotation + 36 ZTNA + 9 regression tests pass; loopback `describe` HTTP 200 and `cloudflare-check` summary `ready` (cloudflared 2026.12.2, launch agent running, 4 HA connections, token valid); row active |
-| `0.4.0-rc.1` | `main`, release `v0.12.0` (package `0.12.0`; upstream pin `0.6.0`) | DSH 0.4.0-rc.1 testing: macOS live verification plus unit tests; Windows/Linux live runs not yet verified |
+| `0.4.0-rc.1` | `linux-0.4` branch, release `v0.13.0` (package `0.8.0`; upstream pin `0.6.0`) | Linux web 2026-12-29: 30 rotation + 36 ZTNA + 9 regression tests pass; live `describe` and `cloudflare-check` HTTP 200 (Access token refreshed; `cloudflare-check` summary needs attention because no provider baseURL is configured); row active. Earlier macOS live verification plus unit tests remain. |
 
 ## Troubleshooting
 
