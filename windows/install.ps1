@@ -267,7 +267,7 @@ function Install-DshOfficial {
   if ($DryRun) {
     Write-Step "[dry-run] download official DeepSeek Harness installer from $url"
     Write-Step "[dry-run] verify SHA-512 for pinned DeepSeek Harness $DshPinnedVersion"
-    Write-Step '[dry-run] run the official installer as the current user; ask for elevation only if it fails'
+    Write-Step '[dry-run] run the official installer silently (/S) as the current user; it auto-closes without launching DeepSeek Harness; ask for elevation only if it fails'
     return
   }
   try {
@@ -284,12 +284,12 @@ function Install-DshOfficial {
       throw "The official DeepSeek Harness installer did not match the pinned $DshPinnedVersion SHA-512. Refusing to install; review the new official installer and update the pin in windows/install.ps1. Expected $DshPinnedSha512, got $actualHash."
     }
     Write-Step "Verified pinned DeepSeek Harness $DshPinnedVersion SHA-512."
-    $process = Start-Process -FilePath $tempFile -Wait -PassThru
+    $process = Start-Process -FilePath $tempFile -ArgumentList '/S' -Wait -PassThru
     if ($process.ExitCode -ne 0) {
       if (-not (Test-Admin)) {
         $answer = Show-Prompt 'Elevation needed' 'The DeepSeek Harness installer did not complete as the current user. Retry with administrator elevation?'
         if ($answer -eq 'Yes') {
-          Start-Process -FilePath $tempFile -Verb RunAs -Wait
+          Start-Process -FilePath $tempFile -ArgumentList '/S' -Verb RunAs -Wait
         } else {
           throw "DeepSeek Harness installer exited with code $($process.ExitCode)."
         }
@@ -325,12 +325,69 @@ function Get-DshProfileName {
   return $null
 }
 
+function Initialize-DesktopProfile {
+  if (-not [string]::IsNullOrWhiteSpace($env:DSH_PROFILE) -and $env:DSH_PROFILE -ne 'desktop') { return }
+  $dshHome = Get-DshHome
+  if ([string]::IsNullOrWhiteSpace($dshHome)) { return }
+  $profileDir = Join-Path $dshHome 'profiles\desktop'
+  $manifestPath = Join-Path $profileDir 'package.json'
+  $patchPath = Join-Path $profileDir 'cordis.patch.yml'
+  $workspacePath = Join-Path $profileDir 'pnpm-workspace.yaml'
+  if ((Test-Path -LiteralPath $manifestPath -PathType Leaf) -and (Test-Path -LiteralPath $patchPath -PathType Leaf) -and (Test-Path -LiteralPath $workspacePath -PathType Leaf)) { return }
+  if ($DryRun) {
+    Write-Step "[dry-run] initialize desktop profile at $profileDir"
+    return
+  }
+  New-Item -ItemType Directory -Path $profileDir -Force | Out-Null
+  if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+    # Mirrors the Desktop app's fresh-profile initProfile for the pinned DSH version.
+    $manifestText = @'
+{
+  "name": "dsh-profile-desktop",
+  "private": true,
+  "dependencies": {},
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app",
+        "@deepseek-ai/dsh-desktop-host"
+      ]
+    }
+  }
+}
+'@
+    [System.IO.File]::WriteAllText($manifestPath, $manifestText + "`n", ([System.Text.UTF8Encoding]::new($false)))
+  }
+  if (-not (Test-Path -LiteralPath $patchPath -PathType Leaf)) {
+    $patchText = @'
+# Your patch layer for this dsh profile, applied after every bundle layer:
+# a top-level YAML array of loader patch entries (id-targeted config
+# overrides, disables, and insert lists; `!!js` expressions allowed).
+[]
+'@
+    [System.IO.File]::WriteAllText($patchPath, $patchText + "`n", ([System.Text.UTF8Encoding]::new($false)))
+  }
+  if (-not (Test-Path -LiteralPath $workspacePath -PathType Leaf)) {
+    $workspaceText = @'
+packages:
+  - .
+
+nodeLinker: hoisted
+autoInstallPeers: false
+'@
+    [System.IO.File]::WriteAllText($workspacePath, $workspaceText + "`n", ([System.Text.UTF8Encoding]::new($false)))
+  }
+  Write-Step "Initialized desktop profile at $profileDir"
+}
+
 function Install-Plugin {
   $dshCli = Find-DshCli
   if ($null -eq $dshCli) {
     Show-Info 'DeepSeek Harness CLI not found' 'DeepSeek Harness is present, but the dsh command was not found. Open DeepSeek Harness and choose Application menu -> Manage dsh Command -> Install, then rerun this installer.'
     return $false
   }
+  Initialize-DesktopProfile
   $profileName = Get-DshProfileName
   if ([string]::IsNullOrWhiteSpace($profileName)) {
     Show-Info 'DeepSeek Harness profile not found' 'No DeepSeek Harness profile was found under DSH_HOME. Launch DeepSeek Harness once, then rerun this installer.'
@@ -451,7 +508,7 @@ if ($dshInstalled) {
 }
 
 if ($pluginOk) {
-  Show-Info 'dsh-cf-ztna-helper installed' 'Installation complete. Restart DeepSeek Harness and retry the Models page fetch. The Cloudflare Access sign-in opens on the first challenged request.'
+  Show-Info 'dsh-cf-ztna-helper installed' 'Installation complete. Open DeepSeek Harness and retry the Models page fetch. The Cloudflare Access sign-in opens on the first challenged request.'
 } elseif ($DryRun) {
   Write-Step '[dry-run] installer script completed.'
 }
