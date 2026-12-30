@@ -4,6 +4,12 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-30
+
+### Added
+
+- Added a per-user Control Panel uninstall entry for the Windows self-extracting installer; uninstalling removes the AppData install directory, its registry keys, the install directory from the user PATH, and the plugin from the DSH profile when `dsh` is available.
+
 ## [0.13.3] - 2026-12-30
 
 ### Removed
