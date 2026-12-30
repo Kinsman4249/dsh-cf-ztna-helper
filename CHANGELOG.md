@@ -4,11 +4,14 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-30
+
 ## [0.14.1] - 2026-12-30
 
 ### Changed
 
 - Refreshed the package, locale, and GitHub repository description to a benefit-led blurb and replaced legacy npm keywords and GitHub topics with focused discovery tags for DeepSeek Harness, Cloudflare Access and ZTNA, cloudflared, LLM endpoints, request headers, API key rotation, and model discovery.
+- Made the Windows installer pin cloudflared `2026.12.2` explicitly and enforce the pinned Windows SHA-256 digests; regression tests now check that the plugin, bootstrap scripts, release workflow, Windows installer, and docs agree on the same cloudflared version.
 
 ### Fixed
 
