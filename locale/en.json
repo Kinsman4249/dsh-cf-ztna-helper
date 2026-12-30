@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Cloudflare ZTNA Helper",
-    "description": "Cloudflare ZTNA Helper for DeepSeek Harness: automatic Cloudflare Access sign-in, CF_Authorization cookie injection, Cloudflare-aware model discovery, request headers, and key rotation."
+    "description": "Cloudflare ZTNA Helper connects DeepSeek Harness to Cloudflare Access protected /v1/ endpoints without token copying or manual header setup. Automatic browser sign-in, CF_Authorization refresh, model discovery, custom request headers, API key rotation, and the official llm-pi-ai adapter kept intact."
   }
 }

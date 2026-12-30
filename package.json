@@ -1,7 +1,7 @@
 {
   "name": "@Kinsman4249/dsh-cf-ztna-helper",
   "version": "0.8.0",
-  "description": "Cloudflare ZTNA Helper for DeepSeek Harness: automatic Cloudflare Access sign-in, CF_Authorization cookie injection, Cloudflare-aware model discovery, request headers, and key rotation.",
+  "description": "Cloudflare ZTNA Helper connects DeepSeek Harness to Cloudflare Access protected /v1/ endpoints without token copying or manual header setup. Automatic browser sign-in, CF_Authorization refresh, model discovery, custom request headers, API key rotation, and the official llm-pi-ai adapter kept intact.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -32,22 +32,17 @@
   },
   "keywords": [
     "deepseek-harness",
-    "dsh",
     "dsh-plugin",
-    "llm",
-    "pi-ai",
-    "headers",
-    "key-pool",
-    "key-rotation",
-    "round-robin",
     "cloudflare-access",
     "cloudflare-ztna",
-    "cloudflare-tunnel",
     "ztna",
-    "windows-installer",
-    "opencode",
-    "user-agent",
-    "zen"
+    "zero-trust",
+    "cloudflared",
+    "llm",
+    "openai-compatible",
+    "request-headers",
+    "api-key-rotation",
+    "model-discovery"
   ],
   "license": "MIT",
   "publishConfig": {
