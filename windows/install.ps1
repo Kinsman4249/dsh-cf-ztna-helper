@@ -416,7 +416,9 @@ function Install-Plugin {
     'lib\client.js',
     'locale\en.json',
     'plugin\llm-pi-ai.mjs',
-    'plugin\cloudflare-ztna.mjs'
+    'plugin\cloudflare-ztna.mjs',
+    'plugin\signin-browser.mjs',
+    'plugin\local-signout.mjs'
   )
   $missing = @()
   foreach ($relative in $requiredFiles) {

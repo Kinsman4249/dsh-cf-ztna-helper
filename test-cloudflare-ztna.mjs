@@ -83,7 +83,19 @@ function fakeChild() {
   child.unrefCalled = false
   child.killCalls = []
   child.unref = () => { child.unrefCalled = true }
-  child.kill = (signal) => { child.killCalls.push(signal ?? 'SIGTERM'); return true }
+  const originalEmit = child.emit.bind(child)
+  child.emit = (event, ...args) => {
+    if (event === 'exit') {
+      child.exitCode = args[0] ?? 0
+      child.signalCode = args[1] ?? null
+    }
+    return originalEmit(event, ...args)
+  }
+  child.kill = (signal) => {
+    child.killCalls.push(signal ?? 'SIGTERM')
+    child.emit('exit', null, signal ?? 'SIGTERM')
+    return true
+  }
   return child
 }
 
@@ -118,17 +130,55 @@ async function waitForFile(file, needle, timeoutMs = 3000) {
   return ''
 }
 
+async function emitLoginUrl(child, spawnInfo, url) {
+  const deadline = Date.now() + 2000
+  while (spawnInfo.calls.length === 0 && Date.now() < deadline) await sleep(2)
+  await sleep(2)
+  child.stderr.emit('data', `Opening browser: ${url}/cdn-cgi/access/cli?token=abc\n`)
+}
+
 function makeFakeCloudflared(dir) {
   const script = path.join(dir, 'fake-cloudflared.sh')
   const logFile = path.join(dir, 'fake-cloudflared.log')
   const quotedLog = logFile.replace(/'/g, "'\\''")
-  fs.writeFileSync(script, '#!/bin/sh\nprintf "%s\\n" "$*" >> \'' + quotedLog + '\'\nexit 0\n', { mode: 0o755 })
+  fs.writeFileSync(script, '#!/bin/sh\nprintf "%s\\n" "$*" >> \'' + quotedLog + '\'\nprintf "Opening browser: %s/cdn-cgi/access/cli?token=abc\\n" "$3" >&2\nsleep 0.3\nexit 0\n', { mode: 0o755 })
   try {
     fs.chmodSync(script, 0o755)
   } catch {
     // Best effort on POSIX.
   }
   return { script, logFile }
+}
+
+function installFakeSigninBrowser(t, dir) {
+  const bin = path.join(dir, 'bin')
+  const home = path.join(dir, 'home')
+  fs.mkdirSync(bin, { recursive: true })
+  fs.mkdirSync(home, { recursive: true })
+  const logFile = path.join(dir, 'fake-browser.log')
+  const quotedLog = logFile.replace(/'/g, "'\\''")
+  const script = path.join(bin, 'google-chrome')
+  fs.writeFileSync(script, '#!/bin/sh\nprintf "%s\\n" "$*" >> \'' + quotedLog + '\'\nexit 0\n', { mode: 0o755 })
+  try {
+    fs.chmodSync(script, 0o755)
+  } catch {
+    // Best effort on POSIX.
+  }
+  const previous = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
+  }
+  process.env.PATH = bin + (previous.PATH ? path.delimiter + previous.PATH : '')
+  process.env.HOME = home
+  process.env.USERPROFILE = home
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+  return { bin, home, script, logFile }
 }
 
 function makeContext({
@@ -338,7 +388,7 @@ test('cookieForHostname: valid token returns cookie, expired/within-30s/missing/
     () => cookieForHostname(host, 'CF_Authorization', expiredGlob),
     (error) => {
       assert.match(error.message, /ztna\.example\.test/)
-      assert.match(error.message, /cloudflared access login https:\/\/ztna\.example\.test/)
+      assert.match(error.message, /sign in from Model Extensions/)
       assert.equal(error.message.includes(expiredToken), false)
       return true
     },
@@ -355,7 +405,7 @@ test('cookieForHostname: valid token returns cookie, expired/within-30s/missing/
     () => cookieForHostname(host, 'CF_Authorization', missingGlob),
     (error) => {
       assert.match(error.message, /No Cloudflare Access token for ztna\.example\.test/)
-      assert.match(error.message, /cloudflared access login https:\/\/ztna\.example\.test/)
+      assert.match(error.message, /sign in from Model Extensions/)
       return true
     },
   )
@@ -668,39 +718,62 @@ test('cloudflaredServiceStatus is guarded off-macOS and parses launchctl output 
 })
 
 // -- login lock / idempotency --
-test('ensureCloudflareLogin: starts once per hostname, logs login URL, resolves completion on exit', async () => {
+test('ensureCloudflareLogin: starts once per hostname, logs login URL, resolves completion on exit', async (t) => {
+  const dir = tempDir(t)
   const host = 'login.example.test'
   const loginUrl = `https://${host}`
   const firstChild = fakeChild()
   const secondChild = fakeChild()
   const fake = makeFakeSpawn([firstChild, secondChild])
+  const firstBrowser = fakeChild()
+  const secondBrowser = fakeChild()
+  const browserFake = makeFakeSpawn([firstBrowser, secondBrowser])
   const logger = makeLogger()
+  const killProcess = () => {
+    const error = new Error('gone')
+    error.code = 'ESRCH'
+    throw error
+  }
   const common = {
     hostname: host,
     loginUrl,
     cloudflaredPath: '/fake/cloudflared',
     spawn: fake.spawn,
+    browserSpawn: browserFake.spawn,
+    browser: { id: 'chrome', name: 'Google Chrome', path: '/fake/chrome', kind: 'chromium' },
+    killProcess,
+    closeTimeoutMs: 5,
+    homeDir: dir,
     existsSync: () => true,
     autoDownload: false,
     logger,
   }
 
-  const first = await ensureCloudflareLogin(common)
+  const firstPromise = ensureCloudflareLogin(common)
+  await emitLoginUrl(firstChild, fake, 'https://login.example.test')
+  const first = await firstPromise
   assert.equal(first.ok, true)
   assert.equal(first.code, 'login-started')
+  assert.equal(first.browserId, 'chrome')
+  assert.equal(first.browserName, 'Google Chrome')
+  assert.match(first.message, /isolated Google Chrome sign-in window/)
+  assert.doesNotMatch(first.message, /access login/)
   assert.equal(fake.calls.length, 1)
   assert.deepEqual(fake.calls[0].args, ['access', 'login', loginUrl])
   assert.equal(fake.calls[0].options.detached, true)
   assert.equal(firstChild.unrefCalled, true)
+  assert.equal(browserFake.calls.length, 1)
+  assert.equal(browserFake.calls[0].command, '/fake/chrome')
+  assert.match(browserFake.calls[0].args[0], /^--user-data-dir=/)
+  assert.equal(browserFake.calls[0].args[browserFake.calls[0].args.length - 1], 'https://login.example.test/cdn-cgi/access/cli?token=abc')
+  assert.equal(firstBrowser.unrefCalled, true)
+  assert.ok(logger.infoMessages.some((message) => message.includes('Cloudflare login URL: https://login.example.test/cdn-cgi/access/cli?token=abc')))
 
   const second = await ensureCloudflareLogin(common)
   assert.equal(second.ok, true)
   assert.equal(second.code, 'login-already-running')
+  assert.match(second.message, /isolated Google Chrome sign-in window/)
   assert.equal(fake.calls.length, 1)
-
-  firstChild.stderr.emit('data', 'Opening browser: https://login.example.test/cdn-cgi/access/cli?token=abc\n')
-  await sleep(10)
-  assert.ok(logger.infoMessages.some((message) => message.includes('Cloudflare login URL: https://login.example.test/cdn-cgi/access/cli?token=abc')))
 
   firstChild.emit('exit', 0, null)
   const completed = await first.completion
@@ -708,9 +781,12 @@ test('ensureCloudflareLogin: starts once per hostname, logs login URL, resolves 
   assert.equal(completed.code, 'logged-in')
 
   // Lock cleared: the next call starts a fresh sign-in.
-  const third = await ensureCloudflareLogin(common)
+  const thirdPromise = ensureCloudflareLogin(common)
+  await emitLoginUrl(secondChild, fake, 'https://login.example.test')
+  const third = await thirdPromise
   assert.equal(third.code, 'login-started')
   assert.equal(fake.calls.length, 2)
+  assert.equal(browserFake.calls.length, 2)
   secondChild.emit('exit', 1, null)
   const failed = await third.completion
   assert.equal(failed.ok, false)
@@ -718,15 +794,47 @@ test('ensureCloudflareLogin: starts once per hostname, logs login URL, resolves 
   assert.equal(failed.message.includes(host), true)
 })
 
-test('ensureCloudflareLogin: no-cloudflared, spawn-error, timeout, and spawn error event codes', async () => {
+test('ensureCloudflareLogin: no-browser, no-cloudflared, URL timeout, browser failure, spawn error, and timeout codes', async (t) => {
+  const dir = tempDir(t)
+  const browser = { id: 'chrome', name: 'Google Chrome', path: '/fake/chrome', kind: 'chromium' }
+  const browserSpawn = makeFakeSpawn([fakeChild(), fakeChild()])
+  const killProcess = () => {
+    const error = new Error('gone')
+    error.code = 'ESRCH'
+    throw error
+  }
+  const base = {
+    browser,
+    browserSpawn: browserSpawn.spawn,
+    killProcess,
+    closeTimeoutMs: 5,
+    homeDir: dir,
+    autoDownload: false,
+  }
+
+  const noBrowserSpawn = makeFakeSpawn([fakeChild()])
+  const noBrowser = await ensureCloudflareLogin({
+    hostname: 'nobrowser.example.test',
+    loginUrl: 'https://nobrowser.example.test',
+    spawn: noBrowserSpawn.spawn,
+    existsSync: () => false,
+    env: {},
+    platform: 'linux',
+    autoDownload: false,
+  })
+  assert.equal(noBrowser.ok, false)
+  assert.equal(noBrowser.code, 'no-isolated-browser')
+  assert.equal(noBrowserSpawn.calls.length, 0)
+  assert.match(noBrowser.message, /does not fall back to the default browser/)
+
   const noSpawn = makeFakeSpawn([fakeChild()])
   const missing = await ensureCloudflareLogin({
     hostname: 'nocf.example.test',
     loginUrl: 'https://nocf.example.test',
     spawn: noSpawn.spawn,
+    ...base,
     existsSync: () => false,
     probe: () => undefined,
-    autoDownload: false,
     platform: 'linux',
   })
   assert.equal(missing.ok, false)
@@ -738,23 +846,58 @@ test('ensureCloudflareLogin: no-cloudflared, spawn-error, timeout, and spawn err
     hostname: 'spawnerr.example.test',
     loginUrl: 'https://spawnerr.example.test',
     spawn: throwSpawn.spawn,
+    ...base,
     existsSync: () => true,
-    autoDownload: false,
   })
   assert.equal(spawnError.ok, false)
   assert.equal(spawnError.code, 'spawn-error')
   assert.match(spawnError.message, /spawn boom/)
 
+  const urlTimeoutChild = fakeChild()
+  const urlTimeoutSpawn = makeFakeSpawn([urlTimeoutChild])
+  const urlTimeout = await ensureCloudflareLogin({
+    hostname: 'url-timeout.example.test',
+    loginUrl: 'https://url-timeout.example.test',
+    spawn: urlTimeoutSpawn.spawn,
+    ...base,
+    existsSync: () => true,
+    urlTimeoutMs: 20,
+  })
+  assert.equal(urlTimeout.ok, false)
+  assert.equal(urlTimeout.code, 'login-url-timeout')
+  assert.equal(urlTimeoutChild.killCalls.length, 1)
+  assert.equal(browserSpawn.calls.length, 0)
+
+  const browserFailureChild = fakeChild()
+  const browserFailureSpawn = makeFakeSpawn([browserFailureChild])
+  const browserFailureBrowserSpawn = makeFakeSpawn([fakeChild()], { throwError: new Error('browser boom') })
+  const browserFailurePromise = ensureCloudflareLogin({
+    hostname: 'browser-failure.example.test',
+    loginUrl: 'https://browser-failure.example.test',
+    spawn: browserFailureSpawn.spawn,
+    ...base,
+    browserSpawn: browserFailureBrowserSpawn.spawn,
+    existsSync: () => true,
+  })
+  await emitLoginUrl(browserFailureChild, browserFailureSpawn, 'https://browser-failure.example.test')
+  const browserFailure = await browserFailurePromise
+  assert.equal(browserFailure.ok, false)
+  assert.equal(browserFailure.code, 'browser-launch-error')
+  assert.match(browserFailure.message, /browser boom/)
+  assert.equal(browserFailureChild.killCalls.length, 1)
+
   const timeoutChild = fakeChild()
   const timeoutSpawn = makeFakeSpawn([timeoutChild])
-  const timeout = await ensureCloudflareLogin({
+  const timeoutPromise = ensureCloudflareLogin({
     hostname: 'timeout.example.test',
     loginUrl: 'https://timeout.example.test',
     spawn: timeoutSpawn.spawn,
+    ...base,
     existsSync: () => true,
-    autoDownload: false,
     timeoutMs: 20,
   })
+  await emitLoginUrl(timeoutChild, timeoutSpawn, 'https://timeout.example.test')
+  const timeout = await timeoutPromise
   assert.equal(timeout.code, 'login-started')
   const keepAlive = setTimeout(() => {}, 100)
   const timedOut = await timeout.completion
@@ -765,13 +908,15 @@ test('ensureCloudflareLogin: no-cloudflared, spawn-error, timeout, and spawn err
 
   const errorChild = fakeChild()
   const errorSpawn = makeFakeSpawn([errorChild])
-  const errored = await ensureCloudflareLogin({
+  const errorPromise = ensureCloudflareLogin({
     hostname: 'error-event.example.test',
     loginUrl: 'https://error-event.example.test',
     spawn: errorSpawn.spawn,
+    ...base,
     existsSync: () => true,
-    autoDownload: false,
   })
+  await emitLoginUrl(errorChild, errorSpawn, 'https://error-event.example.test')
+  const errored = await errorPromise
   assert.equal(errored.code, 'login-started')
   errorChild.emit('error', new Error('ENOENT'))
   const spawnEventError = await errored.completion
@@ -779,34 +924,54 @@ test('ensureCloudflareLogin: no-cloudflared, spawn-error, timeout, and spawn err
   assert.equal(spawnEventError.code, 'spawn-error')
 })
 
-test('ensureCloudflareLogin repairs an invalid BROWSER in the spawned child environment', async () => {
+test('ensureCloudflareLogin suppresses cloudflared browser launch and opens the isolated profile', async (t) => {
+  const dir = tempDir(t)
   const host = 'browser-login.example.test'
   const child = fakeChild()
   const fake = makeFakeSpawn([child])
+  const browserChild = fakeChild()
+  const browserFake = makeFakeSpawn([browserChild])
   const logger = makeLogger()
-  const result = await ensureCloudflareLogin({
+  const loginPromise = ensureCloudflareLogin({
     hostname: host,
     loginUrl: `https://${host}`,
     cloudflaredPath: '/fake/cloudflared',
     spawn: fake.spawn,
+    browserSpawn: browserFake.spawn,
+    browser: { id: 'chrome', name: 'Google Chrome', path: '/fake/chrome', kind: 'chromium' },
+    killProcess: () => {
+      const error = new Error('gone')
+      error.code = 'ESRCH'
+      throw error
+    },
+    closeTimeoutMs: 5,
+    homeDir: dir,
     existsSync: () => true,
     autoDownload: false,
-    env: { BROWSER: 'cachy-browser' },
+    env: { BROWSER: 'cachy-browser', PATH: '/usr/bin:/bin', Path: '/alt', XDG_CURRENT_DESKTOP: 'GNOME' },
     platform: 'linux',
-    spawnSync: (command, args) => args[args.length - 1] === 'brave'
-      ? { status: 0, stdout: '/usr/sbin/brave\n' }
-      : { status: 1, stdout: '' },
     logger,
   })
+  await emitLoginUrl(child, fake, `https://${host}`)
+  const result = await loginPromise
   assert.equal(result.code, 'login-started')
   assert.equal(result.binary, '/fake/cloudflared')
   assert.equal(result.binarySource, 'installed')
-  assert.equal(fake.calls[0].options.env.BROWSER, '/usr/sbin/brave')
-  assert.equal(fake.calls[0].options.env.XDG_CURRENT_DESKTOP, 'X-Generic')
-  assert.match(result.browserNote, /BROWSER "cachy-browser" is not executable/)
-  assert.match(result.message, /BROWSER "cachy-browser" is not executable/)
-  assert.match(result.message, /BROWSER=\/usr\/sbin\/brave \/fake\/cloudflared access login https:\/\/browser-login\.example\.test/)
-  assert.ok(logger.warnMessages.some((message) => message.includes('BROWSER "cachy-browser"')))
+  assert.equal(result.browserName, 'Google Chrome')
+  assert.match(result.message, /isolated Google Chrome sign-in window/)
+  assert.equal(result.browserNote, undefined)
+  const loginPath = path.join(dir, '.dsh', 'cache', 'dsh-cf-ztna-helper', 'login-path')
+  assert.equal(fake.calls[0].options.env.PATH, loginPath)
+  assert.equal(fake.calls[0].options.env.Path, undefined)
+  assert.equal(fake.calls[0].options.env.BROWSER, 'cachy-browser')
+  assert.equal(fake.calls[0].options.env.XDG_CURRENT_DESKTOP, 'GNOME')
+  assert.equal(fake.calls[0].options.cwd, loginPath)
+  assert.equal(browserFake.calls.length, 1)
+  assert.equal(browserFake.calls[0].command, '/fake/chrome')
+  const profileDir = browserFake.calls[0].args[0].replace('--user-data-dir=', '')
+  assert.ok(profileDir.startsWith(path.join(dir, '.dsh', 'cache', 'dsh-cf-ztna-helper', 'signin-browser', 'chrome')))
+  assert.equal(browserFake.calls[0].args[browserFake.calls[0].args.length - 1], `https://${host}/cdn-cgi/access/cli?token=abc`)
+  assert.equal(logger.warnMessages.some((message) => message.includes('BROWSER "cachy-browser"')), false)
   child.emit('exit', 0, null)
 })
 
@@ -820,10 +985,21 @@ test('ensureCloudflareLogin reports the downloaded binary path when cloudflared 
   fs.writeFileSync(path.join(cacheDir, '.verified'), `${asset.sha256}\n`)
   const child = fakeChild()
   const fake = makeFakeSpawn([child])
-  const result = await ensureCloudflareLogin({
+  const browserChild = fakeChild()
+  const browserFake = makeFakeSpawn([browserChild])
+  const loginPromise = ensureCloudflareLogin({
     hostname: host,
     loginUrl: `https://${host}`,
     spawn: fake.spawn,
+    browserSpawn: browserFake.spawn,
+    browser: { id: 'chrome', name: 'Google Chrome', path: '/fake/chrome', kind: 'chromium' },
+    killProcess: () => {
+      const error = new Error('gone')
+      error.code = 'ESRCH'
+      throw error
+    },
+    closeTimeoutMs: 5,
+    homeDir: dir,
     existsSync: () => false,
     probe: () => undefined,
     platform: 'linux',
@@ -832,12 +1008,16 @@ test('ensureCloudflareLogin reports the downloaded binary path when cloudflared 
     env: { BROWSER: '' },
     logger: makeLogger(),
   })
+  await emitLoginUrl(child, fake, `https://${host}`)
+  const result = await loginPromise
   assert.equal(result.code, 'login-started')
   assert.equal(result.binarySource, 'downloaded')
   assert.equal(result.binary, path.join(cacheDir, 'cloudflared'))
   assert.match(result.message, /cloudflared was not found on PATH/)
   assert.ok(result.message.includes(path.join(cacheDir, 'cloudflared')))
+  assert.equal(result.browserName, 'Google Chrome')
   assert.equal(fake.calls[0].options.env.BROWSER, '')
+  assert.equal(browserFake.calls.length, 1)
   child.emit('exit', 0, null)
 })
 
@@ -1034,6 +1214,7 @@ test('request-headers injects cookie + identity for known ZTNA, leaves plain pro
 test('request-headers: missing/expired token starts fake login and throws actionable error without token values', async (t) => {
   if (process.platform === 'win32') return
   const dir = tempDir(t)
+  installFakeSigninBrowser(t, dir)
   const { script, logFile } = makeFakeCloudflared(dir)
   const now = Math.floor(Date.now() / 1000)
 
@@ -1060,7 +1241,8 @@ test('request-headers: missing/expired token starts fake login and throws action
   assert.ok(missingError instanceof Error)
   assert.match(missingError.message, /Cloudflare Access sign-in required/)
   assert.match(missingError.message, new RegExp(missingHost.replace(/\./g, '\\.')))
-  assert.match(missingError.message, new RegExp(`cloudflared(?:\.exe)? access login https://${missingHost.replace(/\./g, '\\.')}`))
+  assert.match(missingError.message, /isolated browser window/)
+  assert.doesNotMatch(missingError.message, /access login/)
   assert.ok(await waitForFile(logFile, `access login https://${missingHost}`))
 
   // Expired token case.
@@ -1095,6 +1277,7 @@ test('request-headers: missing/expired token starts fake login and throws action
 test('fetch wrapper detects manual/follow challenges, learns the provider, starts login, and fails with actionable error', async (t) => {
   if (process.platform === 'win32') return
   const dir = tempDir(t)
+  installFakeSigninBrowser(t, dir)
   const { script, logFile } = makeFakeCloudflared(dir)
   const config = {
     cloudflareAccess: {
@@ -1128,7 +1311,8 @@ test('fetch wrapper detects manual/follow challenges, learns the provider, start
     ),
     (error) => {
       assert.match(error.message, /Cloudflare Access challenge detected for "new-ztna\.example\.test"/)
-      assert.match(error.message, /access login https:\/\/new-ztna\.example\.test/)
+      assert.match(error.message, /isolated browser window/)
+      assert.doesNotMatch(error.message, /access login/)
       return true
     },
   )
@@ -1196,6 +1380,7 @@ test('fetch wrapper detects manual/follow challenges, learns the provider, start
 test('fetch wrapper prompts for an auxiliary request challenge and opens directly for ordinary inference', async (t) => {
   if (process.platform === 'win32') return
   const dir = tempDir(t)
+  installFakeSigninBrowser(t, dir)
   const { script, logFile } = makeFakeCloudflared(dir)
   const host = 'ztna-obs-bg.example.test'
   const config = {
@@ -1242,13 +1427,14 @@ test('fetch wrapper prompts for an auxiliary request challenge and opens directl
     explicitError = error
   }
   assert.ok(explicitError instanceof Error)
-  assert.match(explicitError.message, /browser sign-in was started/)
+  assert.match(explicitError.message, /isolated browser window/)
   assert.ok(await waitForFile(logFile, `access login https://${host}`))
 })
 
 test('a failed request-headers sign-in does not poison the next request sign-in mode', async (t) => {
   if (process.platform === 'win32') return
   const dir = tempDir(t)
+  installFakeSigninBrowser(t, dir)
   const { script, logFile } = makeFakeCloudflared(dir)
   const host = 'ztna-stale-meta.example.test'
   const config = {
@@ -1301,7 +1487,7 @@ test('a failed request-headers sign-in does not poison the next request sign-in 
       { fetch: async () => challengeResponse() },
     ),
     (error) => {
-      assert.match(error.message, /browser sign-in was started/)
+      assert.match(error.message, /isolated browser window/)
       assert.doesNotMatch(error.message, /sign-in confirmation prompt/)
       return true
     },
@@ -1314,6 +1500,7 @@ test('a failed request-headers sign-in does not poison the next request sign-in 
 test('discovery wrapper starts browser sign-in and returns an actionable error for a known ZTNA endpoint', async (t) => {
   if (process.platform === 'win32') return
   const dir = tempDir(t)
+  installFakeSigninBrowser(t, dir)
   const { script, logFile } = makeFakeCloudflared(dir)
   const host = 'ztna-discovery.example.test'
   const config = {
@@ -1342,8 +1529,8 @@ test('discovery wrapper starts browser sign-in and returns an actionable error f
       assert.match(error.message, /Cloudflare Access sign-in required/)
       assert.match(error.message, /sign-in is running or was started/)
       assert.match(error.message, /Fetch available models/)
-      assert.ok(error.message.includes(script))
-      assert.match(error.message, new RegExp(`access login https://${host.replace(/\./g, '\\.')}`))
+      assert.match(error.message, /isolated browser window/)
+      assert.doesNotMatch(error.message, /access login/)
       assert.equal(error.message.includes('did not answer with JSON'), false)
       return true
     },
@@ -1413,6 +1600,7 @@ test('discovery wrapper injects the cookie and parses the JSON model listing', a
 test('discovery wrapper detects a challenge on an unknown endpoint, learns the host, and starts sign-in', async (t) => {
   if (process.platform === 'win32') return
   const dir = tempDir(t)
+  installFakeSigninBrowser(t, dir)
   const { script, logFile } = makeFakeCloudflared(dir)
   const host = 'new-discovery-ztna.example.test'
   const config = {
@@ -1447,8 +1635,8 @@ test('discovery wrapper detects a challenge on an unknown endpoint, learns the h
         assert.match(error.message, /Cloudflare Access sign-in required/)
         assert.match(error.message, new RegExp(host.replace(/\./g, '\\.')))
         assert.match(error.message, /challenge redirect/)
-        assert.ok(error.message.includes(script))
-        assert.match(error.message, new RegExp(`access login https://${host.replace(/\./g, '\\.')}`))
+        assert.match(error.message, /isolated browser window/)
+        assert.doesNotMatch(error.message, /access login/)
         assert.equal(error.message.includes('did not answer with JSON'), false)
         return true
       },
@@ -1509,7 +1697,8 @@ test('discovery wrapper explains an HTML reply instead of only saying it was not
         assert.match(error.message, /did not answer with JSON/)
         assert.match(error.message, /HTTP 200/)
         assert.match(error.message, /content-type "text\/html/)
-        assert.match(error.message, /cloudflared(?:\.exe)? access login/)
+        assert.match(error.message, /sign in from Model Extensions/)
+        assert.doesNotMatch(error.message, /access login/)
         return true
       },
     )
@@ -1571,17 +1760,30 @@ test('Cordis service llmPiAiHeadersCloudflare exposes helpers and idempotent ens
 
   const child = fakeChild()
   const fake = makeFakeSpawn([child])
+  const browserChild = fakeChild()
+  const browserFake = makeFakeSpawn([browserChild])
   const injected = {
     baseURL: `https://${host}/v1`,
     userInitiated: true,
     spawn: fake.spawn,
+    browserSpawn: browserFake.spawn,
+    browser: { id: 'chrome', name: 'Google Chrome', path: '/fake/chrome', kind: 'chromium' },
     existsSync: () => true,
     autoDownload: false,
+    killProcess: () => {
+      const error = new Error('gone')
+      error.code = 'ESRCH'
+      throw error
+    },
   }
-  const started = await service.ensureLogin(injected)
+  const startedPromise = service.ensureLogin(injected)
+  await emitLoginUrl(child, fake, `https://${host}`)
+  const started = await startedPromise
   assert.equal(started.ok, true)
   assert.equal(started.code, 'login-started')
   assert.deepEqual(fake.calls[0].args, ['access', 'login', `https://${host}`])
+  assert.equal(browserFake.calls.length, 1)
+  assert.match(browserFake.calls[0].args[0], /^--user-data-dir=/)
   const already = await service.ensureLogin(injected)
   assert.equal(already.ok, true)
   assert.equal(already.code, 'login-already-running')
@@ -1597,6 +1799,7 @@ test('Cordis service llmPiAiHeadersCloudflare exposes helpers and idempotent ens
 test('background request-headers prompts in an idle DSH session and opens the browser only after approval', async (t) => {
   if (process.platform === 'win32') return
   const dir = tempDir(t)
+  installFakeSigninBrowser(t, dir)
   const { script, logFile } = makeFakeCloudflared(dir)
   const host = 'ztna-bg-prompt.example.test'
   const config = {
@@ -1649,6 +1852,7 @@ test('background request-headers prompts in an idle DSH session and opens the br
 test('background prompt falls back to the Model Extensions notice, dismiss route clears it, explicit sign-in opens directly', async (t) => {
   if (process.platform === 'win32') return
   const dir = tempDir(t)
+  installFakeSigninBrowser(t, dir)
   const { script, logFile } = makeFakeCloudflared(dir)
   const host = 'ztna-notice.example.test'
   const config = {
@@ -1715,6 +1919,7 @@ test('background prompt falls back to the Model Extensions notice, dismiss route
 test('background prompt decline suppresses repeated prompts until an explicit user action', async (t) => {
   if (process.platform === 'win32') return
   const dir = tempDir(t)
+  installFakeSigninBrowser(t, dir)
   const { script, logFile } = makeFakeCloudflared(dir)
   const host = 'ztna-decline.example.test'
   const config = {
@@ -1759,20 +1964,35 @@ test('background prompt decline suppresses repeated prompts until an explicit us
   assert.equal(asks, 1)
   assert.equal(fs.existsSync(logFile), false)
 
-  const explicit = await service.ensureLogin({
+  const explicitChild = fakeChild()
+  const explicitSpawn = makeFakeSpawn([explicitChild])
+  const explicitBrowserChild = fakeChild()
+  const explicitBrowserSpawn = makeFakeSpawn([explicitBrowserChild])
+  const explicitPromise = service.ensureLogin({
     baseURL: `https://${host}/v1`,
     userInitiated: true,
-    spawn: makeFakeSpawn([fakeChild()]).spawn,
+    spawn: explicitSpawn.spawn,
+    browserSpawn: explicitBrowserSpawn.spawn,
+    browser: { id: 'chrome', name: 'Google Chrome', path: '/fake/chrome', kind: 'chromium' },
     existsSync: () => true,
     autoDownload: false,
+    killProcess: () => {
+      const error = new Error('gone')
+      error.code = 'ESRCH'
+      throw error
+    },
   })
+  await emitLoginUrl(explicitChild, explicitSpawn, `https://${host}`)
+  const explicit = await explicitPromise
   assert.equal(explicit.ok, true)
   assert.equal(explicit.code, 'login-started')
+  explicitChild.emit('exit', 0, null)
 })
 
 test('bridge route cloudflare-login is loopback-only, POST-only, validates JSON, and returns expected shape', async (t) => {
   if (process.platform === 'win32') return
   const dir = tempDir(t)
+  installFakeSigninBrowser(t, dir)
   const { script, logFile } = makeFakeCloudflared(dir)
   const host = 'ztna-route.example.test'
   const config = {

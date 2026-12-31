@@ -27,7 +27,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const HOME = process.env.DSH_HOME || path.join(process.env.USERPROFILE || process.env.HOME || '', '.dsh')
 const PLUGIN_ID = 'llm-pi-ai-compat'
 const PLUGIN_FILE = 'llm-pi-ai.mjs'
-const PLUGIN_FILES = ['llm-pi-ai.mjs', 'cloudflare-ztna.mjs']
+const PLUGIN_FILES = ['llm-pi-ai.mjs', 'cloudflare-ztna.mjs', 'signin-browser.mjs', 'local-signout.mjs']
 const NS_OFFICIAL = 'llm-pi-ai'
 
 function fail(msg) {
@@ -187,8 +187,8 @@ async function patchCordis(args) {
   const patchYml = path.join(args.home, 'profiles', 'web', 'cordis.patch.yml')
 
   // --- 1. server plugin files ------------------------------------------------
-  // llm-pi-ai.mjs imports cloudflare-ztna.mjs relatively, so both must land in
-  // the same profile src directory.
+  // llm-pi-ai.mjs imports the other plugin modules relatively, so all of them
+  // must land in the same profile src directory.
   for (const file of PLUGIN_FILES) {
     const pluginSrc = path.join(__dirname, 'plugin', file)
     const pluginDst = path.join(srcDir, file)

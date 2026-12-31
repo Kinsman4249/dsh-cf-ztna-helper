@@ -28,7 +28,7 @@
     "AGENTS.md"
   ],
   "scripts": {
-    "test": "node --check lib/index.js && node --check lib/client.js && node --check plugin/llm-pi-ai.mjs && node --check plugin/cloudflare-ztna.mjs && node test-rotation.mjs && node test-cloudflare-ztna.mjs && node test-regression.mjs && echo OK"
+    "test": "node --check lib/index.js && node --check lib/client.js && node --check plugin/llm-pi-ai.mjs && node --check plugin/cloudflare-ztna.mjs && node --check plugin/signin-browser.mjs && node --check plugin/local-signout.mjs && node test-rotation.mjs && node test-cloudflare-ztna.mjs && node test-local-signout.mjs && node test-regression.mjs && echo OK"
   },
   "keywords": [
     "deepseek-harness",

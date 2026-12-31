@@ -6,8 +6,7 @@
  *   - restores the original client bundle from <bundle>.dsh-zen.bak
  *   - removes the insert entry and the `disabled: true` on the official
  *     llm-pi-ai entry in cordis.patch.yml (best-effort, text based)
- *   - deletes plugin/llm-pi-ai.mjs and plugin/cloudflare-ztna.mjs from the
- *     profile (with --purge)
+ *   - deletes the plugin/ modules from the profile (with --purge)
  *
  * Usage:
  *   node uninstall.mjs --home <dir> [--client <file>] [--purge]
@@ -19,7 +18,7 @@ import path from 'node:path'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const HOME = process.env.DSH_HOME || path.join(process.env.USERPROFILE || process.env.HOME || '', '.dsh')
 const PLUGIN_ID = 'llm-pi-ai-compat'
-const PLUGIN_FILES = ['llm-pi-ai.mjs', 'cloudflare-ztna.mjs']
+const PLUGIN_FILES = ['llm-pi-ai.mjs', 'cloudflare-ztna.mjs', 'signin-browser.mjs', 'local-signout.mjs']
 
 function fail(msg) {
   console.error(`\n[ERROR] ${msg}`)

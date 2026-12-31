@@ -2,7 +2,7 @@
 
 Connect DeepSeek Harness to Cloudflare Access protected `/v1/` endpoints without token copying or manual header setup.
 
-Cloudflare ZTNA Helper (`@Kinsman4249/dsh-cf-ztna-helper`) detects Cloudflare Access challenges, injects `CF_Authorization`, opens the cloudflared browser sign-in automatically, and refreshes tokens in the background. It also handles model discovery, custom request headers, key rotation, and per-provider retry policy while keeping the official `llm-pi-ai` adapter intact.
+Cloudflare ZTNA Helper (`@Kinsman4249/dsh-cf-ztna-helper`) detects Cloudflare Access challenges, injects `CF_Authorization`, starts cloudflared sign-in in a plugin-owned isolated browser profile, and refreshes tokens in the background. Model Extensions also has a local sign-out card that removes Access tokens and the isolated browser profile. It also handles model discovery, custom request headers, key rotation, and per-provider retry policy while keeping the official `llm-pi-ai` adapter intact.
 
 Repository: [Kinsman4249/dsh-cf-ztna-helper](https://github.com/Kinsman4249/dsh-cf-ztna-helper). Package: `@Kinsman4249/dsh-cf-ztna-helper`.
 
@@ -10,14 +10,15 @@ Repository: [Kinsman4249/dsh-cf-ztna-helper](https://github.com/Kinsman4249/dsh-
 
 1. Install the plugin and cloudflared with the one-command bootstrap, the Windows self-extracting installer, or `dsh plugin add`. Restart DSH and hard-refresh the browser.
 2. Open Settings -> Model Extensions. With no providers configured, the plugin shows the first-ZTNA onboarding card.
-3. Paste your protected `/v1/` base URL, click Check endpoint, finish the browser sign-in if prompted, then add the custom provider on the Models page with the same URL and API key. Requests now carry the Access cookie automatically.
+3. Paste your protected `/v1/` base URL, click Check endpoint, finish sign-in in the plugin's isolated sign-in window if prompted, then add the custom provider on the Models page with the same URL and API key. Requests now carry the Access cookie automatically.
 
 ## Why you will like it
 
-- **Easy first connection.** The Model Extensions onboarding card checks your `/v1/` endpoint, starts browser sign-in when needed, and tells you when it is ready.
+- **Easy first connection.** The Model Extensions onboarding card checks your `/v1/` endpoint, starts isolated sign-in when needed, and tells you when it is ready.
 - **One-command setup.** The bootstrap scripts and Windows self-extracting installer handle cloudflared and plugin installation for you.
 - **Zero token copying.** Sign in through Cloudflare once; the plugin reads the newest token file on every request, checks expiry, and renews sign-in automatically.
-- **Browser sign-in opens automatically.** The cloudflared login page opens on the first challenge, with a working cached binary path when cloudflared is not on PATH.
+- **Isolated sign-in opens automatically.** The first challenge opens the cloudflared login URL in a plugin-owned browser profile, with a working cached binary path when cloudflared is not on PATH. The normal browser is not used for plugin sign-in.
+- **Sign out on this computer.** Model Extensions can cancel plugin sign-ins, close the isolated sign-in window, remove local Cloudflare Access app/org tokens and companions, and delete the isolated browser profile.
 - **Works where it matters.** Automatic sign-in covers normal LLM requests, the Models page "Fetch available models" probe, and the optional pollmodels hook.
 - **Safe by default.** Plain OpenAI-compatible endpoints are never treated as ZTNA. No token or API key is stored in package files or configuration.
 - **Official adapter stays intact.** Stream parsing, reasoning pass-back, tool calls, context windows, and retries remain the official `llm-pi-ai` implementation.
@@ -186,12 +187,54 @@ For the override provider, the plugin derives:
 ### Automatic sign-in flow
 
 1. When a known ZTNA provider has a valid Access token file, the plugin reads the newest matching file, checks the JWT `exp` claim, and injects `Cookie: CF_Authorization=JWT` (or `COOKIE_NAME=JWT`) plus `Accept-Encoding: identity`. A renewed token is picked up on the next request.
-2. A known ZTNA provider with a missing, expired, or invalid token gets an actionable error. Explicit user inference or an explicit model refresh starts `cloudflared access login https://HOSTNAME` fire-and-forget.
+2. A known ZTNA provider with a missing, expired, or invalid token gets an actionable error. Explicit user inference or an explicit model refresh starts `cloudflared access login https://HOSTNAME` fire-and-forget. The plugin launches cloudflared with a PATH that contains no browser launcher, captures the login URL cloudflared prints, and opens that URL in the isolated browser profile.
 3. Background triggers (DSH startup, scheduled pollmodels polls, inherited catalog discovery, and auxiliary model requests such as session titles or compaction) do not open a browser window by themselves. They show a DSH question card in an idle root session when available; otherwise they record a notice in the Model Extensions Cloudflare card. The browser opens only after the user confirms, and a declined prompt is not repeated for 15 minutes.
 4. An unknown endpoint is learned from an observed challenge: the fetch wrapper inspects pi-ai responses in both redirect modes, learns the provider and hostname, and throws an actionable error. Ordinary user inference starts the login directly; auxiliary requests use the confirmation prompt. The failed request is not retried.
-5. One login runs per hostname at a time. Repeated calls return `login-already-running` instead of opening duplicate browsers. Pending prompts also coalesce per hostname.
-6. cloudflared opens the browser. You sign in through your identity provider. Cloudflare returns the application token to cloudflared, which writes `~/.cloudflared/HOSTNAME-KID-token`. No token copying.
-7. After sign-in finishes, the next request or refresh succeeds and injects the cookie.
+5. One login runs per hostname at a time. Repeated calls return `login-already-running` instead of opening duplicate windows. Pending prompts also coalesce per hostname.
+6. cloudflared does not open the default browser. The plugin waits up to 20 seconds for the printed login URL and opens it in the isolated browser profile. You sign in through your identity provider. Cloudflare returns the application token to cloudflared, which writes `~/.cloudflared/HOSTNAME-KID-token`. No token copying.
+7. When cloudflared login finishes for any reason (success, failure, timeout, or cancellation), the plugin closes the tracked isolated browser window. The profile remains on disk until local sign-out. The next request or refresh succeeds and injects the cookie.
+
+Supported isolated sign-in browsers:
+
+- Windows: Microsoft Edge (first), Google Chrome, Mozilla Firefox. Standard install paths under Program Files, Program Files (x86), and LOCALAPPDATA are checked, plus PATH lookup.
+- macOS: Google Chrome, Microsoft Edge, Brave, Mozilla Firefox. `/Applications` paths and PATH lookup are checked. Safari-only macOS is unsupported for isolated sign-in.
+- Linux: Google Chrome, Chromium, Microsoft Edge, Brave, Mozilla Firefox, found through PATH lookup.
+
+If no supported browser is found, sign-in returns `no-isolated-browser` without spawning cloudflared and without falling back to the default browser. If the login URL does not appear within 20 seconds, the plugin stops cloudflared and returns `login-url-timeout`. If the isolated browser fails to launch, the plugin stops cloudflared and returns `browser-launch-error`.
+
+### Isolated browser profile and local sign-out
+
+The isolated profile is plugin-owned and separate from normal browser profiles:
+
+- Profile root: `~/.dsh/cache/dsh-cf-ztna-helper/signin-browser/` (Windows: `%USERPROFILE%\.dsh\cache\dsh-cf-ztna-helper\signin-browser\`).
+- Per sign-in: `signin-browser/BROWSER_ID/HOSTNAME_HASH/`, where `HOSTNAME_HASH` is the first 16 hex characters of `sha256(hostname)`. Separate hostnames and browsers use separate directories so Firefox `-no-remote` and concurrent sign-ins do not collide.
+- Chromium-family launch arguments: `--user-data-dir=PROFILE_DIR --no-first-run --no-default-browser-check --new-window LOGIN_URL`.
+- Firefox launch arguments: `-profile PROFILE_DIR -no-remote LOGIN_URL`.
+- cloudflared child environment: all PATH/Path case variants are removed, `PATH` is set to an empty `~/.dsh/cache/dsh-cf-ztna-helper/login-path` directory, and that directory is the child's working directory. Go's browser lookup therefore fails and cloudflared prints the URL instead of opening the normal browser.
+- Browser executables are spawned directly as absolute paths without a shell. Arguments containing spaces stay single arguments.
+- Browser child handles are tracked in memory per hostname. Closing uses a process tree: Windows runs `%SystemRoot%\System32\taskkill.exe /PID PID /T /F` without a shell; POSIX kills the spawned process group with bounded SIGTERM then SIGKILL escalation. The plugin never kills a bare PID read from disk.
+
+Model Extensions has a Sign out on this computer card whenever the bridge is ready, including when no providers are configured. The card shows counts of local Access app/org tokens, whether the isolated profile is present, active sign-in windows and processes, and the detected isolated browser. The two-step confirmation states that it closes the plugin's isolated sign-in window, deletes that profile's cookies and cache, and removes all local Cloudflare Access app and org tokens, while leaving the normal browser, DSH provider API keys, and remote Cloudflare/IdP sessions unchanged. After successful sign-out, the card shows an explicit Start Cloudflare Access sign-in button so the user can restore access deliberately; automatic inference and discovery remain blocked until then.
+
+Token cleanup scope:
+
+- In `~/.cloudflared` (Windows `%USERPROFILE%\.cloudflared`), remove regular files and symlinks whose basename ends in `-token`, which covers app tokens and `-org-token` org tokens, plus companions ending in `-token.lock` or `-token.url`.
+- Also remove matches from configured/learned token globs outside the default directory when they are regular files ending in `-token` or parsing as a JWT or `{ "token": "JWT" }` wrapper. This prevents a broad misconfigured glob from deleting unrelated files. External glob symlinks are not removed.
+- Never follow symlinks; only the link itself is unlinked. Preserve `cert.pem`, `config.yml`, tunnel credential JSON, SSH keys/certs, directories, and unrelated files.
+- Org tokens matter because cloudflared can exchange an org token for a new app token without opening a browser; leaving one behind would defeat local sign-out.
+
+Sign-out orchestration is serialized and local-only. It cancels active cloudflared logins and closes tracked isolated browser windows first, then removes tokens and companions, then deletes the entire profile root. Before deleting the profile, it rejects a symlink root without following it, retries transient Windows locks, and verifies absence. It returns `{ complete, tokensRemoved: { app, org }, companionsRemoved, loginsCanceled, browsersClosed, profileRemoved, warnings }`. A locked or undeletable profile, surviving token/companion, or surviving sign-in process produces `complete: false` with warnings; it is not reported as a successful sign-out.
+
+While sign-out is running or incomplete, automatic sign-in returns `signout-in-progress` or `signout-incomplete`, and request headers and model discovery fail closed with an actionable "finish local sign-out in Model Extensions" error before reading a token or opening a browser. After a successful sign-out, automatic sign-in stays blocked with `signin-required-after-signout`: request headers and model discovery fail closed with "start sign-in from Model Extensions" without reading a token or opening a browser. The local sign-out card then offers an explicit Start Cloudflare Access sign-in button; that user-initiated action clears the post-sign-out block and restores normal sign-in. Sign-in while cleanup is running or incomplete remains blocked. The operation makes no network calls and does not log or return token contents.
+
+Limitations:
+
+- Sign-out is local-only. It does not revoke the Access token or IdP/Cloudflare sessions server-side and does not affect in-flight requests.
+- It does not delete provider API keys or other DSH credentials. A person with access to the DSH profile could still use those keys if an endpoint is reachable without Access.
+- It does not clear Access cookies left in the normal browser by older plugin versions or by manually running `cloudflared access login`. Clear those once in the browser or sign out there. Manual `cloudflared access login` opens the normal browser and is not covered by local sign-out.
+- The isolated sign-in window may require signing in to your identity provider again instead of reusing the normal browser's SSO session.
+- If DSH restarts while an isolated browser window remains open, the plugin no longer has a safe process handle. It does not kill an unverified PID; it reports the locked profile and asks you to close the isolated window and retry sign-out.
+- Deleting app/org tokens affects other cloudflared Access commands run by the same user. Tunnel credentials, certs, and config are preserved.
 
 Challenge markers are Cloudflare-specific:
 
@@ -206,13 +249,13 @@ Why a cookie and not OAuth Bearer: `Cookie: CF_Authorization` rides separately f
 The built-in Models page probe lives inside `app.asar` and cannot be patched through the bundle flow. The plugin does not patch `app.asar`. Instead, it wraps the server-side `ctx.llm.discoverModels` method for the `llm-pi-ai` namespace:
 
 - A known ZTNA endpoint gets the newest Access cookie and `Accept-Encoding: identity`, then its JSON model listing is parsed normally.
-- A missing, expired, or invalid token returns an actionable error naming the hostname, sign-in state, and manual login command instead of `did not answer with JSON`. Fetch available models is an explicit model refresh, so it starts browser sign-in directly.
-- When cloudflared was auto-downloaded, the error names the downloaded binary path and the manual command uses that path.
+- A missing, expired, or invalid token returns an actionable error naming the hostname and sign-in state instead of `did not answer with JSON`. Fetch available models is an explicit model refresh, so it starts isolated sign-in directly.
+- When cloudflared was auto-downloaded, the error names the downloaded binary path.
 - An unknown endpoint that answers with a Cloudflare Access challenge is learned and gets the same sign-in flow; the next fetch uses the cookie.
 - A non-JSON HTML reply reports HTTP status and content type with the Access sign-in hint.
 - Plain endpoints and other settings namespaces keep the official discovery behavior.
 
-On Linux, cloudflared opens the browser through `xdg-open`, which honors `BROWSER`. If `BROWSER` names a missing command, the plugin repairs it for the cloudflared child from installed browser candidates (`brave`, `chromium`, `google-chrome`, `firefox`, and related names) and reports the change.
+Automatic sign-in no longer lets cloudflared open a browser: the plugin suppresses its browser launcher through PATH and opens the printed URL in the isolated profile. On Linux, the manual troubleshooting command still repairs an invalid `BROWSER` from installed browser candidates (`brave`, `chromium`, `google-chrome`, `firefox`, and related names) and sets `XDG_CURRENT_DESKTOP=X-Generic` so `xdg-open` uses its generic path. A manually run command opens the normal browser and is not covered by local sign-out.
 
 ### First ZTNA endpoint onboarding
 
@@ -220,15 +263,19 @@ When no providers are configured, Model Extensions shows a guided card instead o
 
 1. Enter the base URL of a Cloudflare Access protected `/v1/` endpoint and click Check endpoint.
 2. The plugin derives the hostname, login URL, and token glob, reports the Access token state, and probes the derived `/models` endpoint when a valid token exists.
-3. If the token is missing or expired, click Start Cloudflare Access sign-in and finish the sign-in in the browser.
+3. If the token is missing or expired, click Start Cloudflare Access sign-in and finish the sign-in in the plugin's isolated sign-in window.
 4. Check again until the endpoint is ready, then add a custom provider on the Models page with the same base URL and API key.
 
 The loopback-only bridge route `POST /api/dsh-cf-ztna-helper/cloudflare-onboarding` accepts JSON `{ "baseURL": "https://HOSTNAME/v1/" }` and returns HTTP 200 `{ ok: true, value: { baseURL, hostname, loginUrl, tokenGlob, token, endpoint, ready } }`, or HTTP 200 `{ ok: false, code: "invalid-base-url", message }`. Malformed JSON is HTTP 400, non-loopback 403, and non-POST 405. It never exposes token values.
 
+The onboarding card and the local sign-out card are both shown whenever the bridge is ready. Access cookies left in the normal browser by older plugin versions or manual cloudflared sign-in are outside local sign-out.
+
 ### Cordis service, bridge route, and pollmodels
 
-- The plugin registers the optional Cordis service `llmPiAiHeadersCloudflare` with `ensureLogin({ baseURL, userInitiated? })`, `detectChallenge`, `ztnaFromBaseURL`, and `cookieForHostname`. `ensureLogin` returns promptly with `{ ok, code, message }`, plus optional `binary`, `binarySource`, and `browserNote` details. Passing `userInitiated: true` starts or joins the per-hostname login directly; omitting it prompts instead of opening a browser window.
-- The loopback-only bridge route `POST /api/dsh-cf-ztna-helper/cloudflare-login` accepts JSON `{ "baseURL": "https://HOSTNAME/v1" }`; omit `baseURL` to use the configured login URL. It is a user-initiated action, so success returns HTTP 200 `{ ok: true, value: { ok: true, code: "login-started" | "login-already-running", message } }`; failures return HTTP 200 `{ ok: false, code, message }`. Malformed JSON is HTTP 400, non-loopback 403, and non-POST 405. It does not wait for sign-in to finish and never exposes token values. The bridge `describe` response also carries `authPrompt` (hostname, loginUrl, message, manualCommand, createdAt, state) for the Model Extensions notice; the loopback-only `POST /api/dsh-cf-ztna-helper/cloudflare-prompt-dismiss` accepts JSON `{ "hostname": "HOSTNAME" }` to clear it.
+- The plugin registers the optional Cordis service `llmPiAiHeadersCloudflare` with `ensureLogin({ baseURL, userInitiated? })`, `detectChallenge`, `ztnaFromBaseURL`, and `cookieForHostname`. `ensureLogin` returns promptly with `{ ok, code, message }`, plus optional `binary`, `binarySource`, `browser: { id, name }`, `browserId`, and `browserName` details. Passing `userInitiated: true` starts or joins the per-hostname login directly; omitting it prompts instead of opening a window. The service API is otherwise unchanged.
+- The loopback-only bridge route `POST /api/dsh-cf-ztna-helper/cloudflare-login` accepts JSON `{ "baseURL": "https://HOSTNAME/v1" }`; omit `baseURL` to use the configured login URL. It is a user-initiated action, so success returns HTTP 200 `{ ok: true, value: { ok: true, code: "login-started" | "login-already-running", message, binary?, binarySource?, browser?, browserId?, browserName? } }`; failures return HTTP 200 `{ ok: false, code, message }`. Failure codes include `no-isolated-browser`, `no-cloudflared`, `login-url-timeout`, `browser-launch-error`, `signout-in-progress`, `signout-incomplete`, and `signin-required-after-signout` (an explicit login clears only the last code, never incomplete cleanup). Malformed JSON is HTTP 400, non-loopback 403, and non-POST 405. It does not wait for sign-in to finish and never exposes token values.
+- The bridge `describe` response also carries `authPrompt` (hostname, loginUrl, message, manualCommand, createdAt, state) for the Model Extensions notice and `localSignOut` with `{ appTokens, orgTokens, profilePresent, activeLogins, activeBrowserWindows, signInBrowser, blocked, signInRequired }`. It never exposes token values, token filenames, or profile contents. The loopback-only `POST /api/dsh-cf-ztna-helper/cloudflare-prompt-dismiss` accepts JSON `{ "hostname": "HOSTNAME" }` to clear the notice.
+- The loopback-only bridge route `POST /api/dsh-cf-ztna-helper/cloudflare-signout` accepts JSON `{}` (any JSON object body is accepted and ignored), clears pending sign-in prompts, and always clears all local Access material, not only the selected provider. It returns HTTP 200 `{ ok: true, value: { complete, tokensRemoved: { app, org }, companionsRemoved, loginsCanceled, browsersClosed, profileRemoved, warnings } }` for success or partial cleanup; unexpected failures return HTTP 200 `{ ok: false, code: "signout-failed", message }`. Malformed JSON or a non-object body is HTTP 400, non-loopback 403, and non-POST 405.
 - pollmodels has an optional hook: when its provider fetch gets a Cloudflare Access challenge, it looks up `llmPiAiHeadersCloudflare` and calls `ensureLogin` for that endpoint. Scheduled and mount polls omit `userInitiated`, so they prompt; the model menu Refresh models button and `/pollmodels refresh` pass `userInitiated: true`, so they start sign-in directly. If this plugin is absent, pollmodels behaves exactly as before. There is no hard dependency.
 
 ## Model Extensions
@@ -240,6 +287,7 @@ The Settings sidebar "Model Extensions" section, between "Models" and "Plugins",
 - **Per-provider retry policy.** Edit the official `retryPolicy` fields: mode, max retries, retryable error codes, backoff, initial delay, max delay, and jitter ratio, with one-click restore to defaults.
 - **Key health.** The key pool card shows call count, failure count, last error code, suspected keys, and cooldown timers. Quota failures cool the key down and return it automatically when the reset time arrives.
 - **Cloudflare tunnel check.** The card follows the provider selected in the dropdown and lists enabled flag, provider route, tunnel origin, derived tunnel endpoint, token file, cookie header, Accept-Encoding, login URL, and optional local origin probe. The Check Cloudflare tunnel button probes that selected provider's tunnel endpoint with the Access cookie and reports installed or verified cached cloudflared status, macOS launch agent status (skipped off macOS), tunnel HA connections when applicable, Access token validity, and local origin health only when `originUrl` is explicitly configured.
+- **Sign out on this computer.** The card is independent of the selected provider and is shown even with no providers configured. It reports Access app/org token counts, isolated profile presence, active sign-in windows and processes, and the detected isolated browser. Its two-step confirmation closes the plugin's isolated sign-in window, deletes that profile's cookies/cache, and removes all local Cloudflare Access app/org tokens. Partial cleanup is shown as "not fully signed out" with warnings and retry guidance. After successful cleanup, automatic requests stay blocked until the user clicks the card's explicit Start Cloudflare Access sign-in button. Normal browser profiles, DSH provider API keys, and remote Cloudflare/IdP sessions are untouched.
 
 Key pool example:
 
@@ -257,7 +305,7 @@ Keep the main key on the Models page (credential store) and put only backup keys
 
 ## Security and pinning
 
-- No token or API key belongs in package files. The bridge routes are loopback-only and never expose token values.
+- No token or API key belongs in package files. The bridge routes are loopback-only, POST-only, and never expose token values. The sign-out route is local-only and makes no network calls; it does not revoke remote Cloudflare or IdP sessions.
 - Before running code from a new npm, Git, or downloaded version, review newly added code for unexpected network calls, credential logging, or process execution. Apply the same review before first running any auto-downloaded cloudflared binary.
 - Review every upstream update for malware and telemetry before bumping pins. Upstream xsluck/dsh-llm-pi-ai-headers stays pinned at `0.6.0`; do not auto-update it.
 - The bootstrap scripts download only official Cloudflare GitHub release assets, verify the pinned SHA-256, install only under your home directory, and need no admin rights.
@@ -348,13 +396,14 @@ HTTP/2 remains available with `--protocol http2` or `TUNNEL_TRANSPORT_PROTOCOL=h
 
 **Secret handling.** Do not print or commit `CF_Authorization` token values, API keys, tunnel tokens, or connector credentials. Capture only metadata and redacted headers in investigation artifacts.
 
-**Plugin behavior.** Linux manual sign-in commands include the repaired `BROWSER=...` prefix. Invalid or non-executable `BROWSER` values are repaired for the cloudflared child, and `XDG_CURRENT_DESKTOP=X-Generic` keeps `xdg-open` from ignoring `BROWSER` on GNOME/KDE/XFCE. Request routing metadata is recorded only after cookie injection succeeds, so a failed request-headers hook cannot poison the next request's sign-in mode.
+**Plugin behavior.** Automatic sign-in suppresses cloudflared's browser launcher and opens the printed URL in the isolated profile. Linux manual troubleshooting commands still include the repaired `BROWSER=...` prefix; invalid or non-executable `BROWSER` values are repaired only for that manual helper, and `XDG_CURRENT_DESKTOP=X-Generic` keeps `xdg-open` from ignoring `BROWSER` on GNOME/KDE/XFCE. Request routing metadata is recorded only after cookie injection succeeds, so a failed request-headers hook cannot poison the next request's sign-in mode.
 
 ### Other issues
 
 - **A model listing says `did not answer with JSON` on a Cloudflare endpoint.** Update the plugin so the Models page discovery wrapper is loaded, restart DSH, and retry Fetch available models. You should see a Cloudflare Access sign-in error instead.
 - **`cloudflared` is not found in your shell.** The plugin may be using its verified cache binary. The error message and manual fallback command include the full cached path. Add `~/.dsh/cache/cloudflared/2026.12.2` to PATH or run the bootstrap script to install cloudflared under `~/.local/bin`.
-- **The browser does not open on Linux.** `cloudflared access login` opens a browser only when sign-in is actually needed; with a valid cached token it returns the token silently, so no popup is expected. Check `BROWSER` and install a browser such as Brave, Chromium, Google Chrome, or Firefox. When `BROWSER` names a missing or non-executable command, the plugin repairs it for the cloudflared child from installed browser candidates, forces `XDG_CURRENT_DESKTOP=X-Generic` so `xdg-open` uses its generic path instead of GNOME/KDE/XFCE openers that ignore `BROWSER`, and includes the repaired `BROWSER=...` prefix in manual fallback commands. A valid or empty `BROWSER` is left unchanged. A browser needs `DISPLAY` or `WAYLAND_DISPLAY`; if neither is set, open the printed login URL on a desktop session. The repaired `BROWSER` path and manual fallback were fixed in commit 7b8f27c.
+- **The sign-in window does not open on Linux.** Automatic sign-in suppresses cloudflared's own browser launch and opens the printed URL in the isolated profile. Install Chrome, Chromium, Edge, Brave, or Firefox on PATH, or the result is `no-isolated-browser`; the plugin does not fall back to the default browser. A GUI browser also needs `DISPLAY` or `WAYLAND_DISPLAY`. With a valid cached token, cloudflared returns the token silently, so no popup is expected. The old Linux `BROWSER` repair now applies only to manual troubleshooting commands; a manually run `cloudflared access login` opens the normal browser and its cookies are outside local sign-out.
+- **Sign out is incomplete.** Close the isolated sign-in window and retry. On Windows, locked profile files can briefly block deletion; the plugin retries transient EBUSY/EPERM/ENOTEMPTY errors and reports incomplete cleanup rather than success. If DSH restarted while an isolated window remained open, the plugin cannot safely kill it and asks you to close it before retrying.
 - **The gateway answers `401` after Cloudflare sign-in succeeds.** Cloudflare Access only gates the edge. Supply the origin API key in the provider configuration or the Models page discovery form.
 - **The tunnel check reports cloudflared missing.** The check counts both installed binaries and the verified cache at `~/.dsh/cache/cloudflared/2026.12.2/cloudflared`. If neither exists, install the official cloudflared client from [cloudflare/cloudflared releases](https://github.com/cloudflare/cloudflared/releases), or `brew install cloudflared` on macOS, then load or restart the launch agent `com.cloudflare.cloudflared`. For a tunnel connector running on another host, local metrics and the launch agent check do not apply; install or restart the standalone CLI binary there and use the binary fix above when inference resets.
 

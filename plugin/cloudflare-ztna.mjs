@@ -14,6 +14,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
+import {
+  closeSigninBrowserForHostname,
+  detectSigninBrowser,
+  launchSigninBrowser,
+  suppressedBrowserEnvironment,
+} from './signin-browser.mjs'
 
 // Pinned cloudflared release. Cloudflare does not publish a checksums file
 // (cloudflare/cloudflared issue #1617), so integrity is verified against the
@@ -21,6 +27,8 @@ import zlib from 'node:zlib'
 export const CLOUDFLARED_VERSION = '2026.12.2'
 export const CLOUDFLARED_DOWNLOAD_BASE = 'https://github.com/cloudflare/cloudflared/releases/download'
 export const CLOUDFLARED_LOGIN_TIMEOUT_MS = 30 * 60 * 1000
+export const CLOUDFLARED_LOGIN_URL_TIMEOUT_MS = 20 * 1000
+export const CLOUDFLARED_LOGIN_CANCEL_TIMEOUT_MS = 1500
 
 export const CLOUDFLARED_ASSETS = Object.freeze({
   'darwin/arm64': Object.freeze({
@@ -305,30 +313,29 @@ export function ztnaFromBaseURL(baseURL) {
  */
 export function cookieForHostname(hostname, cookieName = 'CF_Authorization', tokenGlob) {
   const host = typeof hostname === 'string' && hostname.trim().length > 0 ? hostname.trim() : undefined
-  if (host === undefined) throw new Error('Cloudflare Access hostname is required; run: cloudflared access login <loginUrl>')
-  const loginUrl = `https://${host}`
+  if (host === undefined) throw new Error('Cloudflare Access hostname is required; start sign-in from Model Extensions.')
   const glob = typeof tokenGlob === 'string' && tokenGlob.trim().length > 0
     ? tokenGlob.trim()
     : `~/.cloudflared/${host}-*-token`
   const file = newestAccessTokenFile(glob)
   if (file === undefined) {
-    throw new Error(`No Cloudflare Access token for ${host}; sign in with: ${manualLoginCommand('cloudflared', loginUrl)}`)
+    throw new Error(`No Cloudflare Access token for ${host}; sign in from Model Extensions.`)
   }
   let token
   try {
     token = readAccessTokenFromFile(file)
   } catch (error) {
-    throw new Error(`Could not read the Cloudflare Access token for ${host}: ${error instanceof Error ? error.message : String(error)}; run: ${manualLoginCommand('cloudflared', loginUrl)}`)
+    throw new Error(`Could not read the Cloudflare Access token for ${host}: ${error instanceof Error ? error.message : String(error)}; sign in from Model Extensions.`)
   }
   let payload
   try {
     payload = decodeJwtPayload(token)
   } catch {
-    throw new Error(`Cloudflare Access token for ${host} is not a valid JWT; run: ${manualLoginCommand('cloudflared', loginUrl)}`)
+    throw new Error(`Cloudflare Access token for ${host} is not a valid JWT; sign in from Model Extensions.`)
   }
   const exp = typeof payload?.exp === 'number' ? payload.exp : undefined
   if (exp === undefined || exp <= Math.floor(Date.now() / 1000) + 30) {
-    throw new Error(`Cloudflare Access token for ${host} is expired or has no expiry; run: ${manualLoginCommand('cloudflared', loginUrl)}`)
+    throw new Error(`Cloudflare Access token for ${host} is expired or has no expiry; sign in from Model Extensions.`)
   }
   return `${cookieName}=${token}`
 }
@@ -738,6 +745,24 @@ export function cloudflaredServiceStatus({
 }
 
 const loginLocks = new Map()
+let signInBlockProvider = () => ({ blocked: false })
+
+/**
+ * local-signout registers its fail-closed state here so every sign-in path,
+ * including direct service calls, is blocked while cleanup is running or
+ * incomplete.
+ */
+export function setSignInBlockProvider(provider) {
+  if (typeof provider === 'function') signInBlockProvider = provider
+}
+
+export function signInBlocked() {
+  try {
+    return signInBlockProvider() ?? { blocked: false }
+  } catch {
+    return { blocked: false }
+  }
+}
 
 /**
  * Whether a browser sign-in is currently running for a hostname. Background
@@ -745,6 +770,10 @@ const loginLocks = new Map()
  */
 export function cloudflareLoginRunning(hostname) {
   return typeof hostname === 'string' && loginLocks.has(hostname.trim())
+}
+
+export function activeCloudflareLoginCount() {
+  return loginLocks.size
 }
 
 function attachCompletion(result, completion) {
@@ -758,16 +787,57 @@ function extractLoginUrl(output) {
   return match[0].replace(/[),.;]+$/, '')
 }
 
-function signInStartedMessage(hostname, loginUrl, binary, binarySource, browserNote, manualCommand) {
+function signInStartedMessage(hostname, binary, binarySource, browser) {
   const parts = [
-    `Cloudflare Access sign-in started for ${hostname}.`,
-    'Finish signing in in the browser, then retry the request.',
+    `Cloudflare Access sign-in started for ${hostname} in the isolated ${browser.name} sign-in window.`,
+    'Finish signing in in that window, then retry the request. The window closes when sign-in finishes.',
   ]
   const download = binaryNote(binary, binarySource)
   if (download !== undefined) parts.push(download)
-  if (typeof browserNote === 'string' && browserNote.length > 0) parts.push(browserNote)
-  parts.push(`If no browser opens, run: ${manualCommand ?? manualLoginCommand(binary, loginUrl)}`)
   return parts.join(' ')
+}
+
+function signInAlreadyRunningMessage(hostname, browser, binary, binarySource) {
+  const download = binaryNote(binary, binarySource)
+  return `Cloudflare Access sign-in is already running for ${hostname} in the isolated ${browser.name} sign-in window; `
+    + 'finish it there, then retry the request.'
+    + (download !== undefined ? ` ${download}` : '')
+}
+
+function cloudflaredChildExited(child) {
+  if (child === undefined || child === null) return true
+  if (typeof child.exitCode === 'number') return true
+  return child.signalCode !== undefined && child.signalCode !== null
+}
+
+function waitForCloudflaredExit(child, timeoutMs) {
+  if (cloudflaredChildExited(child)) return Promise.resolve(true)
+  if (typeof child?.once !== 'function') return Promise.resolve(false)
+  return new Promise((resolve) => {
+    let done = false
+    const finish = (value) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      resolve(value)
+    }
+    const timer = setTimeout(() => finish(cloudflaredChildExited(child)), timeoutMs)
+    timer.unref?.()
+    child.once('exit', () => finish(true))
+    child.once('error', () => finish(true))
+  })
+}
+
+function loginExitResult(hostname, code, signal) {
+  if (code === 0) {
+    return { ok: true, code: 'logged-in', message: `Cloudflare Access sign-in finished for ${hostname}` }
+  }
+  const detail = signal !== undefined && signal !== null ? `signal ${signal}` : `exit code ${code}`
+  return {
+    ok: false,
+    code: 'login-failed',
+    message: `Cloudflare Access sign-in failed for ${hostname} (${detail}); retry sign-in from Model Extensions.`,
+  }
 }
 
 /**
@@ -785,16 +855,24 @@ export function ensureCloudflareLogin(options = {}) {
     cloudflaredPath,
     logger,
     spawn = nodeSpawn,
+    browserSpawn = spawn,
     fetch: fetchImpl,
     platform = process.platform,
     arch = process.arch,
     env = process.env,
     cacheDir,
+    homeDir,
     timeoutMs = CLOUDFLARED_LOGIN_TIMEOUT_MS,
+    urlTimeoutMs = CLOUDFLARED_LOGIN_URL_TIMEOUT_MS,
+    cancelTimeoutMs = CLOUDFLARED_LOGIN_CANCEL_TIMEOUT_MS,
+    closeTimeoutMs,
     autoDownload = true,
     probe,
     existsSync = fs.existsSync,
+    fsImpl = fs,
     spawnSync: browserSpawnSync = nodeSpawnSync,
+    killProcess = (pid, signal) => process.kill(pid, signal),
+    browser,
   } = options
 
   if (typeof hostname !== 'string' || hostname.trim().length === 0) {
@@ -802,21 +880,26 @@ export function ensureCloudflareLogin(options = {}) {
   }
   const host = hostname.trim()
   const targetUrl = typeof loginUrl === 'string' && loginUrl.trim().length > 0 ? loginUrl.trim() : `https://${host}`
+  const blocked = signInBlocked()
+  if (blocked?.blocked) {
+    return Promise.resolve({
+      ok: false,
+      code: blocked.code ?? 'signout-in-progress',
+      message: blocked.message ?? 'Local Cloudflare Access sign-out is running or incomplete; finish it in Model Extensions before signing in.',
+    })
+  }
   const existing = loginLocks.get(host)
   if (existing !== undefined) {
-    const command = existing.manualCommand ?? manualLoginCommand(existing.binary, targetUrl)
-    const download = binaryNote(existing.binary, existing.binarySource)
-    const note = existing.browserNote
+    const browserInfo = existing.browser
     const result = {
       ok: true,
       code: 'login-already-running',
-      message: `Cloudflare Access sign-in is already running for ${host}; finish it in the browser, then retry the request.`
-        + (download !== undefined ? ` ${download}` : '')
-        + (note !== undefined ? ` ${note}` : '')
-        + ` If no browser opened, run: ${command}`,
+      message: browserInfo !== undefined
+        ? signInAlreadyRunningMessage(host, browserInfo, existing.binary, existing.binarySource)
+        : `Cloudflare Access sign-in is already starting for ${host}; finish it in the isolated sign-in window, then retry the request.`,
       ...(existing.binary !== undefined ? { binary: existing.binary } : {}),
       ...(existing.binarySource !== undefined ? { binarySource: existing.binarySource } : {}),
-      ...(note !== undefined ? { browserNote: note } : {}),
+      ...(browserInfo !== undefined ? { browser: browserInfo, browserId: browserInfo.id, browserName: browserInfo.name } : {}),
     }
     if (existing.completion !== undefined) attachCompletion(result, existing.completion)
     return Promise.resolve(result)
@@ -830,12 +913,123 @@ export function ensureCloudflareLogin(options = {}) {
     child: undefined,
     binary: undefined,
     binarySource: undefined,
-    manualCommand: undefined,
-    browserNote: undefined,
+    browser: undefined,
+    browserId: undefined,
+    browserName: undefined,
+    canceled: false,
   }
   loginLocks.set(host, lock)
 
   return (async () => {
+    let settled = false
+    let completionResolve
+    const completion = new Promise((resolve) => { completionResolve = resolve })
+    let child
+    let timer
+    let urlTimer
+    let output = ''
+    let loggedLoginUrl
+    let urlSettled = false
+    let resolveUrl
+    const urlPromise = new Promise((resolve) => { resolveUrl = resolve })
+    const settleUrl = (value) => {
+      if (urlSettled) return
+      urlSettled = true
+      resolveUrl(value)
+    }
+    let launched = false
+    let pendingExit
+    const baseCloseOptions = {
+      platform,
+      env,
+      spawnSync: browserSpawnSync,
+      killProcess,
+      ...(closeTimeoutMs === undefined ? {} : { closeTimeoutMs }),
+    }
+
+    const finish = async (result, { killChild = false, closeBrowser = true, closeOverrides = {} } = {}) => {
+      if (settled) return { closedBrowser: false, warnings: [], killed: false }
+      settled = true
+      if (timer !== undefined) clearTimeout(timer)
+      if (urlTimer !== undefined) clearTimeout(urlTimer)
+      const warnings = []
+      let killed = false
+      if (killChild && child !== undefined && child !== null && !cloudflaredChildExited(child)) {
+        try {
+          child.kill?.()
+        } catch {
+          // Best effort; the lock still clears below.
+        }
+        killed = true
+        const waitMs = closeOverrides.cancelTimeoutMs ?? cancelTimeoutMs
+        const exited = await waitForCloudflaredExit(child, waitMs)
+        if (!exited) warnings.push(`cloudflared login process for ${host} did not exit within the timeout.`)
+      }
+      let closedBrowser = false
+      if (closeBrowser) {
+        try {
+          const closed = await closeSigninBrowserForHostname(host, { ...baseCloseOptions, ...closeOverrides })
+          closedBrowser = closed.closed
+          for (const warning of closed.warnings ?? []) warnings.push(warning)
+        } catch (error) {
+          warnings.push(`Could not close the isolated sign-in browser for ${host}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      if (loginLocks.get(host) === lock) loginLocks.delete(host)
+      const fromOutput = extractLoginUrl(output)
+      if (fromOutput !== undefined && loggedLoginUrl === undefined) {
+        loggedLoginUrl = fromOutput
+        logger?.info?.(`dsh-cf-ztna-helper: Cloudflare login URL: ${fromOutput}`)
+      }
+      if (result.ok) {
+        logger?.info?.(`dsh-cf-ztna-helper: Cloudflare sign-in ${result.code} for ${host}`)
+      } else {
+        logger?.warn?.(`dsh-cf-ztna-helper: Cloudflare sign-in ${result.code} for ${host}: ${result.message ?? ''}`)
+      }
+      for (const warning of warnings) logger?.warn?.(`dsh-cf-ztna-helper: ${warning}`)
+      completionResolve(result)
+      return { closedBrowser, warnings, killed }
+    }
+
+    lock.cancel = async (cancelOptions = {}) => {
+      if (settled) return { loginsCanceled: 0, browsersClosed: 0, warnings: [] }
+      lock.canceled = true
+      settleUrl({ type: 'canceled' })
+      const outcome = await finish(
+        {
+          ok: false,
+          code: 'canceled',
+          message: `Cloudflare Access sign-in was canceled for ${host} because local sign-out started.`,
+        },
+        { killChild: true, closeBrowser: true, closeOverrides: cancelOptions },
+      )
+      return {
+        loginsCanceled: 1,
+        browsersClosed: outcome.closedBrowser ? 1 : 0,
+        warnings: outcome.warnings,
+      }
+    }
+
+    const selectedBrowser = browser ?? detectSigninBrowser({ platform, env, existsSync, homeDir })
+    if (selectedBrowser === undefined) {
+      const message = `Cloudflare Access sign-in for ${host} needs an isolated browser window, but no supported browser was found. `
+        + 'Install Microsoft Edge, Google Chrome, or Mozilla Firefox (macOS/Linux: Chrome, Edge, Brave, Firefox) and retry. '
+        + 'The plugin does not fall back to the default browser.'
+      await finish({ ok: false, code: 'no-isolated-browser', message })
+      return { ok: false, code: 'no-isolated-browser', message }
+    }
+    lock.browser = { id: selectedBrowser.id, name: selectedBrowser.name }
+    lock.browserId = selectedBrowser.id
+    lock.browserName = selectedBrowser.name
+    lock.completion = completion
+
+    const canceledResult = () => ({
+      ok: false,
+      code: 'canceled',
+      message: `Cloudflare Access sign-in was canceled for ${host} because local sign-out started.`,
+    })
+    if (settled) return canceledResult()
+
     let resolved
     try {
       resolved = await resolveCloudflaredInfo({
@@ -853,50 +1047,21 @@ export function ensureCloudflareLogin(options = {}) {
     } catch {
       resolved = undefined
     }
+    if (settled) return canceledResult()
     const binary = resolved?.path
     const binarySource = resolved?.source
     if (binary === undefined) {
-      if (loginLocks.get(host) === lock) loginLocks.delete(host)
-      return {
+      const message = `cloudflared is not installed on PATH or in the known install locations and could not be downloaded for ${host}; `
+        + 'install cloudflared (or set cloudflareAccess.cloudflaredPath) and retry sign-in from Model Extensions.'
+      await finish({
         ok: false,
         code: 'no-cloudflared',
-        message: `cloudflared is not installed on PATH or in the known install locations and could not be downloaded for ${host}; install cloudflared (or set cloudflareAccess.cloudflaredPath) or run: ${manualLoginCommand('cloudflared', targetUrl, { env, platform, spawnSync: browserSpawnSync, existsSync })}`,
-      }
+        message,
+      })
+      return { ok: false, code: 'no-cloudflared', message }
     }
     lock.binary = binary
     lock.binarySource = binarySource
-
-    let completionResolve
-    const completion = new Promise((resolve) => { completionResolve = resolve })
-    let settled = false
-    let output = ''
-    let timer
-    let loggedLoginUrl
-
-    const finish = (result, killChild = false) => {
-      if (settled) return
-      settled = true
-      if (timer !== undefined) clearTimeout(timer)
-      if (killChild) {
-        try {
-          lock.child?.kill?.()
-        } catch {
-          // Best effort; the login lock still clears below.
-        }
-      }
-      if (loginLocks.get(host) === lock) loginLocks.delete(host)
-      const fromOutput = extractLoginUrl(output)
-      if (fromOutput !== undefined && loggedLoginUrl === undefined) {
-        loggedLoginUrl = fromOutput
-        logger?.info?.(`dsh-cf-ztna-helper: Cloudflare login URL: ${fromOutput}`)
-      }
-      if (result.ok) {
-        logger?.info?.(`dsh-cf-ztna-helper: Cloudflare sign-in ${result.code} for ${host}`)
-      } else {
-        logger?.warn?.(`dsh-cf-ztna-helper: Cloudflare sign-in ${result.code} for ${host}: ${result.message ?? ''}`)
-      }
-      completionResolve(result)
-    }
 
     const onOutput = (chunk) => {
       output += String(chunk)
@@ -905,43 +1070,37 @@ export function ensureCloudflareLogin(options = {}) {
         loggedLoginUrl = fromOutput
         logger?.info?.(`dsh-cf-ztna-helper: Cloudflare login URL: ${fromOutput}`)
       }
+      if (fromOutput !== undefined && !urlSettled) settleUrl({ type: 'url', url: fromOutput })
     }
 
-    const loginEnv = loginEnvironment({
-      env,
-      platform,
-      spawnSync: browserSpawnSync,
-      logger,
-    })
-    lock.browserNote = loginEnv.note
-    lock.manualCommand = manualLoginCommand(binary, targetUrl, {
-      env,
-      platform,
-      spawnSync: browserSpawnSync,
-      existsSync,
-    })
-    const manualCommand = lock.manualCommand
+    let suppressed
+    try {
+      suppressed = suppressedBrowserEnvironment({ env, cacheDir, homeDir, fsImpl })
+    } catch (error) {
+      const message = `Could not prepare the isolated sign-in environment for ${host}: ${error instanceof Error ? error.message : String(error)}`
+      await finish({ ok: false, code: 'spawn-error', message })
+      return { ok: false, code: 'spawn-error', message }
+    }
 
-    let child
     try {
       child = spawn(binary, ['access', 'login', targetUrl], {
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: loginEnv.env,
+        env: suppressed.env,
+        cwd: suppressed.cwd,
       })
     } catch (error) {
       const message = `Could not start cloudflared for ${host}: ${error instanceof Error ? error.message : String(error)}`
-      finish({ ok: false, code: 'spawn-error', message })
+      await finish({ ok: false, code: 'spawn-error', message })
       return { ok: false, code: 'spawn-error', message }
     }
     if (child === undefined || child === null) {
       const message = `Could not start cloudflared for ${host}: spawn returned no process`
-      finish({ ok: false, code: 'spawn-error', message })
+      await finish({ ok: false, code: 'spawn-error', message })
       return { ok: false, code: 'spawn-error', message }
     }
 
     lock.child = child
-    lock.completion = completion
     try {
       child.unref?.()
     } catch {
@@ -950,43 +1109,131 @@ export function ensureCloudflareLogin(options = {}) {
     child.stdout?.on?.('data', onOutput)
     child.stderr?.on?.('data', onOutput)
     child.on?.('error', (error) => {
-      finish({
+      const result = {
         ok: false,
         code: 'spawn-error',
         message: `cloudflared failed to start for ${host}: ${error instanceof Error ? error.message : String(error)}`,
-      })
+      }
+      if (!urlSettled) {
+        settleUrl({ type: 'spawn-error', error })
+        return
+      }
+      if (launched && !settled) void finish(result)
     })
     child.on?.('exit', (code, signal) => {
-      if (code === 0) {
-        finish({ ok: true, code: 'logged-in', message: `Cloudflare Access sign-in finished for ${host}` })
-      } else {
-        const detail = signal !== undefined && signal !== null ? `signal ${signal}` : `exit code ${code}`
-        finish({
-          ok: false,
-          code: 'login-failed',
-          message: `Cloudflare Access sign-in failed for ${host} (${detail}); retry with: ${manualCommand}`,
-        })
+      if (!urlSettled) {
+        settleUrl({ type: 'exit', code, signal })
+        return
       }
+      if (!launched) {
+        pendingExit = { code, signal }
+        return
+      }
+      if (!settled) void finish(loginExitResult(host, code, signal))
     })
+
+    urlTimer = setTimeout(() => settleUrl({ type: 'timeout' }), urlTimeoutMs)
+    urlTimer.unref?.()
+    const outcome = await urlPromise
+    if (outcome.type === 'canceled') {
+      const result = canceledResult()
+      await finish(result)
+      return result
+    }
+    if (outcome.type === 'timeout') {
+      const seconds = Math.max(1, Math.round(urlTimeoutMs / 1000))
+      const message = `Cloudflare Access sign-in did not print a login URL within ${seconds} seconds for ${host}; `
+        + 'cloudflared login was stopped. Retry sign-in from Model Extensions.'
+      await finish({ ok: false, code: 'login-url-timeout', message }, { killChild: true })
+      return { ok: false, code: 'login-url-timeout', message }
+    }
+    if (outcome.type === 'spawn-error') {
+      const message = `cloudflared failed to start for ${host}: ${outcome.error instanceof Error ? outcome.error.message : String(outcome.error)}`
+      await finish({ ok: false, code: 'spawn-error', message })
+      return { ok: false, code: 'spawn-error', message }
+    }
+    if (outcome.type === 'exit') {
+      const result = loginExitResult(host, outcome.code, outcome.signal)
+      await finish(result)
+      return result
+    }
+
+    if (urlTimer !== undefined) clearTimeout(urlTimer)
+    const launchedBrowser = launchSigninBrowser({
+      hostname: host,
+      url: outcome.url,
+      browser: selectedBrowser,
+      platform,
+      env,
+      homeDir,
+      cacheDir,
+      spawn: browserSpawn,
+      fsImpl,
+      logger,
+    })
+    if (!launchedBrowser.ok) {
+      const message = `Could not open the isolated ${selectedBrowser.name} sign-in window for ${host}: ${launchedBrowser.message}. cloudflared login was stopped.`
+      await finish({ ok: false, code: 'browser-launch-error', message }, { killChild: true })
+      return { ok: false, code: 'browser-launch-error', message }
+    }
+    launched = true
+    if (pendingExit !== undefined) {
+      void finish(loginExitResult(host, pendingExit.code, pendingExit.signal))
+    }
     timer = setTimeout(() => {
       const minutes = Math.max(1, Math.round(timeoutMs / 60000))
-      finish({
+      void finish({
         ok: false,
         code: 'timeout',
-        message: `Cloudflare Access sign-in timed out after ${minutes} minute(s) for ${host}; retry with: ${manualCommand}`,
-      }, true)
+        message: `Cloudflare Access sign-in timed out after ${minutes} minute(s) for ${host}; retry sign-in from Model Extensions.`,
+      }, { killChild: true })
     }, timeoutMs)
     timer.unref?.()
 
     const started = {
       ok: true,
       code: 'login-started',
-      message: signInStartedMessage(host, targetUrl, binary, binarySource, loginEnv.note, manualCommand),
+      message: signInStartedMessage(host, binary, binarySource, selectedBrowser),
       binary,
       binarySource,
-      ...(loginEnv.note !== undefined ? { browserNote: loginEnv.note } : {}),
+      browser: { id: selectedBrowser.id, name: selectedBrowser.name },
+      browserId: selectedBrowser.id,
+      browserName: selectedBrowser.name,
     }
     attachCompletion(started, completion)
     return started
   })()
+}
+
+/**
+ * Cancel every active cloudflared sign-in, close its tracked isolated browser,
+ * clear the locks, and resolve pending completions with code "canceled".
+ */
+export async function cancelCloudflareLogins(options = {}) {
+  const entries = [...loginLocks.entries()]
+  let loginsCanceled = 0
+  let browsersClosed = 0
+  const warnings = []
+  for (const [host, lock] of entries) {
+    if (typeof lock.cancel !== 'function') {
+      if (loginLocks.get(host) === lock) loginLocks.delete(host)
+      try {
+        lock.child?.kill?.()
+      } catch {
+        // Best effort for a lock that never reached the cancellation hook.
+      }
+      loginsCanceled += 1
+      continue
+    }
+    try {
+      const result = await lock.cancel(options)
+      loginsCanceled += result?.loginsCanceled ?? 0
+      browsersClosed += result?.browsersClosed ?? 0
+      for (const warning of result?.warnings ?? []) warnings.push(warning)
+    } catch (error) {
+      warnings.push(`Could not cancel the sign-in for ${host}: ${error instanceof Error ? error.message : String(error)}`)
+      if (loginLocks.get(host) === lock) loginLocks.delete(host)
+    }
+  }
+  return { loginsCanceled, browsersClosed, warnings }
 }

@@ -26,6 +26,7 @@ import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import {
+  activeCloudflareLoginCount,
   cachedCloudflaredPath,
   cloudflareLoginRunning,
   cloudflaredServiceStatus,
@@ -42,6 +43,14 @@ import {
   readAccessTokenFromFile,
   ztnaFromBaseURL,
 } from './cloudflare-ztna.mjs'
+import {
+  allowSignInAfterSignOut,
+  localAccessMaterialStatus,
+  localSignOut,
+  localSignOutBlock,
+  localSignOutStatus,
+} from './local-signout.mjs'
+import { signinBrowserSnapshot } from './signin-browser.mjs'
 
 export const name = 'dsh-cf-ztna-helper'
 export const inject = ['llm', 'settings']
@@ -169,31 +178,28 @@ function accessOverrides(config) {
 export function cloudflareAccessCookie(config, section) {
   const access = cloudflareAccessOf(config, section)
   if (!access.enabled) return undefined
+  const blocked = localSignOutBlockedError()
+  if (blocked !== undefined) throw blocked
   if (typeof access.tokenGlob !== 'string' || access.tokenGlob.length === 0) {
     throw new Error('No Cloudflare Access tunnel provider detected; configure a provider baseURL behind Cloudflare Access or set cloudflareAccess.provider')
   }
-  const loginUrl = access.loginUrl ?? (typeof access.hostname === 'string' ? `https://${access.hostname}` : '')
-  const manual = () => manualLoginCommand(
-    findCloudflared({ cloudflaredPath: access.cloudflaredPath }) ?? cachedCloudflaredPath(),
-    loginUrl,
-  )
   const file = newestAccessTokenFile(access.tokenGlob)
   if (file === undefined) {
-    throw new Error(`Cloudflare Access token file not found for pattern "${access.tokenGlob}"; run ${manual()}`)
+    throw new Error(`Cloudflare Access token file not found for pattern "${access.tokenGlob}"; sign in from Model Extensions.`)
   }
   const token = readAccessTokenFromFile(file)
   let payload
   try {
     payload = decodeJwtPayload(token)
   } catch {
-    throw new Error(`Cloudflare Access token file "${path.basename(file)}" is not a valid JWT; run ${manual()}`)
+    throw new Error(`Cloudflare Access token file "${path.basename(file)}" is not a valid JWT; sign in from Model Extensions.`)
   }
   const exp = typeof payload.exp === 'number' ? payload.exp : undefined
   if (exp === undefined) {
-    throw new Error(`Cloudflare Access token has no expiry; run ${manual()}`)
+    throw new Error('Cloudflare Access token has no expiry; sign in from Model Extensions.')
   }
   if (exp <= Math.floor(Date.now() / 1000) + 30) {
-    throw new Error(`Cloudflare Access token expired; run ${manual()}`)
+    throw new Error('Cloudflare Access token expired; sign in from Model Extensions.')
   }
   return `${access.cookieName}=${token}`
 }
@@ -454,6 +460,27 @@ export async function cloudflareOnboardingStatus(baseURL, config = {}) {
 const LEARNED_ZTNA = new Map()
 const LEARNED_ZTNA_HOSTNAMES = new Set()
 
+function localSignOutTokenGlobs(config) {
+  const globs = new Set()
+  const configured = config?.cloudflareAccess?.tokenGlob
+  if (typeof configured === 'string' && configured.trim().length > 0) globs.add(configured.trim())
+  for (const entry of LEARNED_ZTNA.values()) {
+    if (typeof entry?.tokenGlob === 'string' && entry.tokenGlob.length > 0) globs.add(entry.tokenGlob)
+  }
+  for (const hostname of LEARNED_ZTNA_HOSTNAMES) {
+    globs.add(`~/.cloudflared/${hostname}-*-token`)
+  }
+  return [...globs]
+}
+
+function localSignOutBlockedError() {
+  const block = localSignOutBlock()
+  if (block?.blocked) {
+    return new Error(block.message ?? 'Local Cloudflare Access sign-out is running or incomplete; finish it in Model Extensions before using Cloudflare Access.')
+  }
+  return undefined
+}
+
 function ztnaTargetFor({ provider, baseURL, section, config }) {
   const access = cloudflareAccessOf(config, section)
   if (!access.enabled) return undefined
@@ -514,20 +541,18 @@ function learnZtnaTarget({ provider, challenge, baseURL, section, config }) {
   return entry
 }
 
-function cloudflareSignInRequired(hostname, loginUrl, reason, mode = 'started', manualCommand) {
+function cloudflareSignInRequired(hostname, reason, mode = 'started') {
   const detail = typeof reason === 'string' && reason.length > 0 ? ` (${reason})` : ''
-  const manual = manualCommand ?? manualLoginCommand('cloudflared', loginUrl)
   if (mode === 'prompted') {
     return new Error(
       `Cloudflare Access sign-in required for "${hostname}"${detail}. ` +
-      `A sign-in confirmation prompt or Model Extensions notice was requested in DSH; confirm it to open a browser window, ` +
-      `or start sign-in from Model Extensions. If no prompt is visible, run: ${manual}`,
+      `A sign-in confirmation prompt or Model Extensions notice was requested in DSH; confirm it to open the plugin's isolated sign-in window, ` +
+      `or start sign-in from Model Extensions.`,
     )
   }
   return new Error(
     `Cloudflare Access sign-in required for "${hostname}"${detail}. ` +
-    `A browser sign-in was started; finish signing in, then retry the request. ` +
-    `If no browser opened, run: ${manual}`,
+    `A sign-in was started in the plugin's isolated browser window; finish signing in there, then retry the request.`,
   )
 }
 
@@ -633,8 +658,7 @@ function recordAuthPrompt(target, reason, source, loginOptions) {
     state: 'pending',
     declinedAt: undefined,
     message: `Cloudflare Access sign-in is needed for "${target.hostname}"${detail}. `
-      + 'Confirm the DSH prompt to open the browser window, or start sign-in from Model Extensions. '
-      + `Manual command: ${manualCommand}`,
+      + "Confirm the DSH prompt to open the plugin's isolated sign-in window, or start sign-in from Model Extensions.",
   }
   AUTH_PROMPTS.set(target.hostname, entry)
   return entry
@@ -663,8 +687,7 @@ function markAuthPromptNotice(target, reason) {
   entry.state = 'notice'
   entry.createdAt = Date.now()
   entry.message = `Cloudflare Access sign-in is needed for "${target.hostname}"${detail}. `
-    + 'Open Model Extensions to start sign-in. '
-    + `Manual command: ${entry.manualCommand}`
+    + "Open Model Extensions to start sign-in in the plugin's isolated browser window."
 }
 
 async function askForCloudflareSignIn({ ctx, target, logger, sessionId, reason }) {
@@ -675,7 +698,7 @@ async function askForCloudflareSignIn({ ctx, target, logger, sessionId, reason }
   if (agent === undefined || questions === undefined || typeof questions.ask !== 'function') {
     markAuthPromptNotice(target, reason)
     logger?.warn?.(`dsh-cf-ztna-helper: Cloudflare Access sign-in needed for ${target.hostname}; `
-      + `no idle session prompt is available. Open Model Extensions to start sign-in or run: ${entry.manualCommand}`)
+      + 'no idle session prompt is available. Open Model Extensions to start sign-in.')
     return false
   }
   const detail = typeof reason === 'string' && reason.length > 0 ? ` (${reason})` : ''
@@ -687,9 +710,9 @@ async function askForCloudflareSignIn({ ctx, target, logger, sessionId, reason }
         id: AUTH_QUESTION_ID,
         header: 'Cloudflare Access',
         question: `Cloudflare Access sign-in is needed for "${target.hostname}"${detail}. `
-          + 'Open the sign-in window in your browser now?',
+          + "Open the plugin's isolated sign-in window now?",
         options: [
-          { label: AUTH_APPROVE_LABEL, description: 'Starts cloudflared access login in your default browser.' },
+          { label: AUTH_APPROVE_LABEL, description: "Starts cloudflared access login in the plugin's isolated browser window." },
           { label: AUTH_DECLINE_LABEL, description: 'Do not open a window; you can start sign-in later from Model Extensions.' },
         ],
       }],
@@ -739,8 +762,7 @@ async function confirmBackgroundSignIn({ ctx, target, logger, sessionId, reason 
       state: 'notice',
       createdAt: Date.now(),
       message: `Cloudflare Access sign-in could not be started for "${target.hostname}": ${failure}. `
-        + 'Open Model Extensions to retry sign-in. '
-        + `Manual command: ${entry.manualCommand}`,
+        + 'Open Model Extensions to retry sign-in.',
     })
   }
 }
@@ -759,6 +781,14 @@ async function ensureCloudflareSignIn({
   reason,
   loginOptions = {},
 }) {
+  const blocked = localSignOutBlock()
+  if (blocked?.blocked) {
+    return {
+      ok: false,
+      code: blocked.code ?? 'signout-in-progress',
+      message: blocked.message,
+    }
+  }
   const loginBase = {
     hostname: target.hostname,
     loginUrl: target.loginUrl,
@@ -787,7 +817,7 @@ async function ensureCloudflareSignIn({
         ok: false,
         code: 'login-declined',
         message: `Cloudflare Access sign-in for ${target.hostname} was declined; `
-          + `start sign-in from Model Extensions or run: ${existing.manualCommand}`,
+          + 'start sign-in from Model Extensions.',
       }
     }
     return { ok: false, code: 'login-notice-only', message: existing.message }
@@ -996,31 +1026,27 @@ async function startDiscoveryCloudflareLogin(target, logger) {
 
 function cloudflareDiscoverySignInError(target, login, reason) {
   const detail = typeof reason === 'string' && reason.length > 0 ? ` (${reason})` : ''
-  const manual = manualLoginCommand(login?.binary, target.loginUrl)
   if (login?.ok) {
     const download = login?.binarySource === 'downloaded' && typeof login?.binary === 'string'
       ? ` cloudflared was not found on PATH or in the known install locations; the plugin downloaded it to ${login.binary}.`
       : ''
-    const browserNote = typeof login?.browserNote === 'string' && login.browserNote.length > 0
-      ? ` ${login.browserNote}`
-      : ''
     return new Error(
       `Cloudflare Access sign-in required for "${target.hostname}"${detail}. ` +
-      `A browser sign-in is running or was started; finish signing in, then retry Fetch available models.` +
-      `${download}${browserNote} ` +
-      `If no browser opened, run: ${manual}`,
+      `A sign-in is running or was started in the plugin's isolated browser window; finish signing in there, then retry Fetch available models.` +
+      `${download}`,
     )
   }
   const failure = login?.message ?? login?.code ?? 'cloudflared could not be started'
   return new Error(
     `Cloudflare Access sign-in required for "${target.hostname}"${detail}, ` +
-    `but the browser sign-in could not be started: ${failure}. ` +
-    `Install cloudflared or set cloudflareAccess.cloudflaredPath, or run: ${manual}`,
+    `but the isolated browser sign-in could not be started: ${failure}.`,
   )
 }
 
 async function probeZtnaDiscovery({ ctx, settings, logger, config, request, baseURL, target, signal }) {
   const api = request.api ?? 'openai-completions'
+  const blocked = localSignOutBlockedError()
+  if (blocked !== undefined) throw blocked
   let cookie
   try {
     cookie = cookieForHostname(target.hostname, target.cookieName, target.tokenGlob)
@@ -1078,7 +1104,7 @@ async function probeZtnaDiscovery({ ctx, settings, logger, config, request, base
       .filter(part => part !== undefined)
       .join(', ')
     const htmlHint = /html/i.test(contentType)
-      ? ` The reply looks like an HTML page; if this endpoint is behind Cloudflare Access, sign in first: ${manualSignInCommand(target)}`
+      ? ' The reply looks like an HTML page; if this endpoint is behind Cloudflare Access, sign in from Model Extensions and retry.'
       : ''
     throw new Error(`${url} did not answer with JSON (${details}).${htmlHint}`)
   }
@@ -1106,12 +1132,14 @@ async function probeDiscoveryChallenge({ settings, logger, config, request, base
     return undefined
   }
   discardDiscoveryBody(response)
+  const blocked = localSignOutBlockedError()
+  if (blocked !== undefined) throw blocked
   const section = readSection(settings)
   const learned = learnZtnaTarget({ provider: request.provider, challenge, baseURL, section, config })
   if (learned === undefined) {
     return new Error(
       `Cloudflare Access challenge detected for ${url} (${challenge.kind}), ` +
-      `but the protected hostname could not be derived. Run: cloudflared access login <loginUrl>`,
+      'but the protected hostname could not be derived. Start sign-in from Model Extensions.',
     )
   }
   const access = cloudflareAccessOf(config, section)
@@ -1184,10 +1212,11 @@ function observingFetch(baseFetch, { provider, baseURL, config, settings, logger
     if (!access.enabled) return response
     const challenge = detectCloudflareAccessChallenge(response)
     if (challenge === undefined) return response
+    const blocked = localSignOutBlockedError()
+    if (blocked !== undefined) throw blocked
     const learned = learnZtnaTarget({ provider, challenge, baseURL, section, config })
     if (learned !== undefined) {
       const userInitiated = requestMeta?.purpose === undefined
-      const manual = manualSignInCommand({ ...learned, cloudflaredPath: access.cloudflaredPath })
       void ensureCloudflareSignIn({
         ctx,
         target: { ...learned, cloudflaredPath: access.cloudflaredPath },
@@ -1199,19 +1228,18 @@ function observingFetch(baseFetch, { provider, baseURL, config, settings, logger
       if (!userInitiated) {
         throw new Error(
           `Cloudflare Access challenge detected for "${learned.hostname}" on provider "${provider}". ` +
-          'A sign-in confirmation prompt or Model Extensions notice was requested in DSH; confirm it to open a browser window, ' +
-          `or start sign-in from Model Extensions. If no prompt is visible, run: ${manual}`,
+          "A sign-in confirmation prompt or Model Extensions notice was requested in DSH; confirm it to open the plugin's isolated sign-in window, " +
+          'or start sign-in from Model Extensions.',
         )
       }
       throw new Error(
         `Cloudflare Access challenge detected for "${learned.hostname}" on provider "${provider}". ` +
-        `A browser sign-in was started; finish signing in, then retry the request. ` +
-        `If no browser opened, run: ${manual}`,
+        `A sign-in was started in the plugin's isolated browser window; finish signing in there, then retry the request.`,
       )
     }
     throw new Error(
       `Cloudflare Access challenge detected on provider "${provider}" (${challenge.kind}), ` +
-      `but the protected hostname could not be derived. Run: cloudflared access login <loginUrl>`,
+      'but the protected hostname could not be derived. Start sign-in from Model Extensions.',
     )
   }
 }
@@ -1226,6 +1254,16 @@ async function startCloudflareLogin({ config, section, logger, baseURL, options 
   const access = cloudflareAccessOf(config, section)
   if (!access.enabled) {
     return { ok: false, code: 'disabled', message: 'cloudflareAccess.enabled is false' }
+  }
+  const { userInitiated = false, ...loginOptions } = options
+  if (userInitiated === true) allowSignInAfterSignOut()
+  const blocked = localSignOutBlock()
+  if (blocked?.blocked) {
+    return {
+      ok: false,
+      code: blocked.code ?? 'signout-in-progress',
+      message: blocked.message,
+    }
   }
   const explicitBaseURL = typeof baseURL === 'string' && baseURL.trim().length > 0 ? baseURL.trim() : undefined
   let target
@@ -1249,7 +1287,6 @@ async function startCloudflareLogin({ config, section, logger, baseURL, options 
     }
   }
   LEARNED_ZTNA_HOSTNAMES.add(target.hostname)
-  const { userInitiated = false, ...loginOptions } = options
   return ensureCloudflareSignIn({
     ctx,
     target: { ...target, loginUrl, cloudflaredPath: access.cloudflaredPath },
@@ -1729,6 +1766,12 @@ function makeBridgeRoutes(settings, config, logger) {
     async describe(selectedProvider) {
       try {
         const descriptors = settings.describe({ redactSecrets: true })
+        const material = localAccessMaterialStatus({
+          tokenGlobs: localSignOutTokenGlobs(config),
+        })
+        const browser = signinBrowserSnapshot()
+        const block = localSignOutBlock()
+        const signOutStatus = localSignOutStatus()
         return {
           ok: true,
           value: {
@@ -1740,6 +1783,16 @@ function makeBridgeRoutes(settings, config, logger) {
             keyHealth: keyHealthSnapshot(readSection(settings)),
             cloudflareAccess: cloudflareAccessOf(config, readSection(settings), selectedProvider),
             authPrompt: authPromptSnapshot(),
+            localSignOut: {
+              appTokens: material.appTokens,
+              orgTokens: material.orgTokens,
+              profilePresent: browser.profilePresent,
+              activeLogins: activeCloudflareLoginCount(),
+              activeBrowserWindows: browser.activeBrowserWindows,
+              signInBrowser: browser.signInBrowser,
+              blocked: block.blocked === true,
+              signInRequired: signOutStatus.signInRequired === true,
+            },
           },
         }
       } catch (error) {
@@ -1785,6 +1838,15 @@ function makeBridgeRoutes(settings, config, logger) {
         baseURL,
         options: { userInitiated: true },
       })
+    },
+    async cloudflareSignout() {
+      return {
+        ok: true,
+        value: await localSignOut({
+          tokenGlobs: localSignOutTokenGlobs(config),
+          logger,
+        }),
+      }
     },
     async cloudflareDismissPrompt(request) {
       const payload = request !== null && typeof request === 'object' ? request : {}
@@ -1913,6 +1975,27 @@ function makeBridgeRoutes(settings, config, logger) {
     },
     {
       kind: 'exact',
+      path: `${BRIDGE_PREFIX}/cloudflare-signout`,
+      handler: async (req, res) => {
+        if (!guard(req, res)) return
+        const body = await readJsonBody(req)
+        if (body === undefined || body === null || typeof body !== 'object' || Array.isArray(body)) {
+          writeJson(res, 400, { ok: false, code: 'bad-request', message: 'malformed JSON body' })
+          return
+        }
+        try {
+          const result = await handlers.cloudflareSignout()
+          writeJson(res, 200, result)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          writeJson(res, 200, { ok: false, code: 'signout-failed', message })
+        } finally {
+          AUTH_PROMPTS.clear()
+        }
+      },
+    },
+    {
+      kind: 'exact',
       path: `${BRIDGE_PREFIX}/cloudflare-prompt-dismiss`,
       handler: async (req, res) => {
         if (!guard(req, res)) return
@@ -1972,6 +2055,8 @@ export function apply(ctx, config = {}) {
         rememberRequestMeta(request)
         return next()
       }
+      const blocked = localSignOutBlockedError()
+      if (blocked !== undefined) throw blocked
       let cookie
       try {
         cookie = cookieForHostname(target.hostname, target.cookieName, target.tokenGlob)
@@ -1991,13 +2076,10 @@ export function apply(ctx, config = {}) {
           source: 'request',
           reason,
         }).catch(() => {})
-        const manual = manualSignInCommand(target)
         throw cloudflareSignInRequired(
           target.hostname,
-          target.loginUrl,
           reason,
           userInitiated ? 'started' : 'prompted',
-          manual,
         )
       }
       headers.set('cookie', cookie)
