@@ -88,7 +88,7 @@ All notable changes to this fork are documented in this file.
 ### Changed
 
 - Renamed the package and plugin identity to `@Kinsman4249/dsh-cf-ztna-helper` / `dsh-cf-ztna-helper` and updated the cordis row id/name, client module id, bridge prefix to `/api/dsh-cf-ztna-helper`, logs, installer messages, and docs; the README was rewritten as marketing-facing Markdown with no HTML and states cloudflared is auto-downloaded for supported Windows/macOS/Linux targets rather than cloned from the repo. GitHub repository URLs still point at `Kinsman4249/dsh-llm-pi-ai-headers` until the remote is renamed.
-- Removed hardcoded `omlx-tunnel`/`inference.ethanantonio.com`/`127.0.0.1:8000` defaults from `ACCESS_DEFAULTS`; request-path and discovery selection picked the first configured provider with an Access token or learned challenge unless `cloudflareAccess.provider` was explicit.
+- Removed hardcoded example provider and host defaults from `ACCESS_DEFAULTS`; request-path and discovery selection picked the first configured provider with an Access token or learned challenge unless `cloudflareAccess.provider` was explicit.
 
 ### Fixed
 
@@ -161,7 +161,7 @@ All notable changes to this fork are documented in this file.
 ### Added
 
 - Forked `xsluck/dsh-llm-pi-ai-headers` 0.6.0 and adapted it to DSH 0.4.0-rc.1.
-- Added an `omlx-tunnel` provider route in the profile `llm-pi-ai.providers`
+- Added a Cloudflare tunnel provider route in the profile `llm-pi-ai.providers`
   dictionary, with Cloudflare Access cookie injection from the newest
   cloudflared token file and `Accept-Encoding: identity`.
 - Added a Cloudflare tunnel check card/button in Model Extensions showing

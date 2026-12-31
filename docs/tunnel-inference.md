@@ -1,58 +1,51 @@
-# Tunnel inference investigation notes
+# Tunnel inference troubleshooting notes
 
 Status: root cause identified and fixed on the connector host; client-side
-verification on Windows DSH Desktop and Linux DSH web still pending. Last
-updated: 2026-12-30.
+verification on other platforms remains a follow-up.
 
-This file is tracked on purpose so the investigation is carried with the
-repository. `handoff.md` and `undo.md` are gitignored and do not go to GitHub.
+This file is tracked so the investigation is carried with the repository.
+Local rollback and handoff notes stay gitignored and are not part of the repo.
 
-## Current symptoms
+## Symptoms
 
-- Windows DSH Desktop: browser sign-in works; inference fails with
-  `terminated: other side closed (UND_ERR_SOCKET)` after retries. Model
-  discovery works through the tunnel.
-- Linux DSH web: inference fails with
-  `terminated: Stream closed with error code NGHTTP2_INTERNAL_ERROR
-  (ERR_HTTP2_STREAM_ERROR)` after retries. Model discovery works.
+- Model discovery through a Cloudflare Access tunnel works, but inference
+  fails with socket or stream errors:
+  - Windows: `terminated: other side closed (UND_ERR_SOCKET)` after retries.
+  - Linux: `terminated: Stream closed with error code NGHTTP2_INTERNAL_ERROR
+    (ERR_HTTP2_STREAM_ERROR)` after retries.
 - Linux browser sign-in: `cloudflared access login` does not pop a browser when
   a valid cached token exists; it returns the token silently. The plugin's
   repaired `BROWSER` path and manual fallback were fixed in commit 7b8f27c.
 
 ## Root cause
 
-The connector launch agent was running the app-bundle binary at
-`/Applications/Cloudflared.app/Contents/MacOS/cloudflared`, an ad-hoc-signed
-build (SHA-256
-`c92876f514d153cfacda179ec7ef79d202fe203d55c5602c7db3f84336581138`), instead of
-the Developer ID-signed standalone CLI binary at
-`~/.local/bin/cloudflared` (Cloudflare Inc., 68WVV388M8, SHA-256
-`fc141a98e7ea45a691b9c5b72fde614b1e5f17bf4ae3e499084a8da6d6595082`). Both
-report cloudflared 2026.12.2, but they behave differently on this host:
+A macOS connector launch agent was running the cloudflared app-bundle binary
+(`/Applications/Cloudflared.app/Contents/MacOS/cloudflared`) instead of the
+standalone Developer ID-signed CLI binary (for example
+`~/.local/bin/cloudflared`). Both reported cloudflared 2026.12.2, but the
+app-bundle binary behaved differently on the connector host:
 
-- App-bundle binary with default QUIC: sustained streaming completions reset
-  after about 3.2 seconds. curl reported `INTERNAL_ERROR` (HTTP/2 stream error)
-  and the connector logged `unexpected EOF` on the origin connection.
-- App-bundle binary with `--protocol http2`: all four connections registered
-  with `protocol=http2`, then the edge closed every connection about 3 seconds
-  later with `connection with edge closed`. The connections retried and flapped,
+- With default QUIC, sustained streaming completions reset after about 3
+  seconds. curl reported `INTERNAL_ERROR` (HTTP/2 stream error) and the
+  connector logged `unexpected EOF` on the origin connection.
+- With `--protocol http2`, all four connections registered with
+  `protocol=http2`, then the edge closed every connection about 3 seconds
+  later with `connection with edge closed`. Connections retried and flapped,
   `cloudflared_tunnel_ha_connections` stayed 0, and `/v1/models` returned 502.
-- Standalone CLI binary with default QUIC: 4 HA connections, 0 errors, and
-  two 700-token streaming completions completed in about 7 seconds each with
-  `[DONE]`.
-- Standalone CLI binary with `--protocol http2`: also kept 4 HA connections
-  and completed both long streams with 0 errors. HTTP/2 is not required once
-  the correct binary is used.
+- With the standalone CLI binary and default QUIC, 4 HA connections stayed
+  registered, 0 errors were logged, and long streaming completions finished
+  with `[DONE]`.
+- The standalone CLI binary also kept HTTP/2 stable, so HTTP/2 was not
+  required once the correct binary was used.
 
 The earlier hypothesis that large POST bodies alone were cut off over QUIC was
-incomplete. On this connector host:
+incomplete. On the tested connector host:
 
-- Direct origin `http://192.168.1.137:8000`: two 700-token streams completed in
-  about 6.7 seconds; 25/25 earlier POSTs from 50KB to 250KB also passed.
-- Through the app-bundle connector: invalid-JSON POSTs of 250KB, 500KB, and
-  1MB passed (422 in 0.5-1.25s), 220-token streams passed in about 2.3s, and
-  700-token streams failed at about 3.2s. The trigger was sustained response
-  streaming, not request body size alone.
+- Direct origin streams completed normally.
+- Through the app-bundle connector, invalid-JSON POSTs from 250KB to 1MB
+  passed (422 in 0.5-1.25s), short streams passed, and sustained streams
+  failed after about 3 seconds. The trigger was sustained response streaming,
+  not request body size alone.
 - `Accept-Encoding: identity`, cloudflared-style `Host` and `User-Agent`
   headers, removing `--edge-bind-address`, and `--region us` did not change
   the app-bundle failure.
@@ -67,44 +60,41 @@ incomplete. On this connector host:
   that only one cloudflared service instance should run on a machine:
   https://developers.cloudflare.com/tunnel/troubleshooting/
 - Cloudflare's streaming guidance says responses are buffered unless the
-  origin sends `Content-Type: text/event-stream`; oMLX sends
-  `text/event-stream; charset=utf-8`, so streaming is enabled.
-- The upstream reports cited earlier match transport instability symptoms but
-  do not describe this app-bundle binary behavior:
+  origin sends `Content-Type: text/event-stream`.
+- Related upstream reports describe transport instability symptoms but do not
+  describe this app-bundle binary behavior:
   - https://github.com/cloudflare/cloudflared/issues/1852
   - https://github.com/cloudflare/cloudflared/issues/1861
 - Community reports also describe HTTP/2 connections closing with
   `connection with edge closed` on macOS and Windows; do not deploy HTTP/2 on
   the app-bundle binary as a fix.
 
-## Fix applied on the tunnel connector host
+## Fix on the connector host
 
-The launch agent now runs the standalone CLI binary with default QUIC and
-auto-updates enabled on the Mac tunnel host:
+Run the standalone CLI binary with default QUIC and auto-updates enabled on
+the connector host:
 
 ```text
-/Users/someone_else/.local/bin/cloudflared tunnel --edge-bind-address 192.168.1.137 run --token-file "$HOME/Library/Application Support/com.cloudflare.cloudflared/token"
+cloudflared tunnel [--edge-bind-address HOST_IP] run --token-file TOKEN_FILE
 ```
 
-The tunnel host receives cloudflared security updates automatically; the
-repository, plugin download fallback, and bootstrap scripts keep the pinned
-2026.12.2 version for other machines. The launch agent was restarted and
-verified on 2026-12-30:
+Use the standalone CLI path and keep any existing edge-bind-address and
+token-file arguments configured for the tunnel. The connector host receives
+cloudflared security updates automatically; the repository, plugin download
+fallback, and bootstrap scripts keep the pinned 2026.12.2 version for other
+machines.
 
-- `plutil -lint` passed; launchd state is running.
-- Startup logs show `Autoupdate frequency is set autoupdateFreq=86400000`,
-  `Initial protocol quic`, and four registered `protocol=quic` connections.
+Verify the connector after restarting:
+
+- The launch agent plist is valid and launchd reports it running.
+- Startup logs show the standalone CLI path, `Initial protocol quic`, and four
+  registered `protocol=quic` connections. Auto-update logging is enabled when
+  auto-updates are configured.
 - `cloudflared_tunnel_ha_connections` is 4 and
   `cloudflared_tunnel_request_errors` is 0.
-- Final tunnel checks: discovery 200 (6 models), two 700-token streams
-  completed in about 6.9 seconds with `[DONE]`, one post-restart stream
-  completed in about 7.1 seconds, and two 1MB invalid POSTs returned 422 in
-  about 1.26 seconds.
-- The cached Cloudflare Access token was expired and was refreshed through
-  `cloudflared access login` with browser approval; it is valid until
-  2027-01-01.
-
-Rollback snapshots are recorded in the local gitignored `undo.md`.
+- Discovery returns 200, a sustained streaming completion finishes with
+  `[DONE]`, and a 1MB invalid POST returns 422 promptly.
+- The cached Cloudflare Access token is valid; if expired, sign in again.
 
 ## Pickup checklist for client-side verification
 
@@ -112,17 +102,17 @@ Rollback snapshots are recorded in the local gitignored `undo.md`.
    app-bundle binary:
    - Check the launch agent `ProgramArguments` and the running process path.
    - Startup logs should show `Initial protocol quic` and four connections.
-2. Test inference on both clients with the cf-test provider:
-   - Windows DSH Desktop: expect no `UND_ERR_SOCKET` and a completed stream.
-   - Linux DSH web: expect no `NGHTTP2_INTERNAL_ERROR` and a completed stream.
+2. Test inference on Windows and Linux clients with the tunnel provider:
+   - Windows: expect no `UND_ERR_SOCKET` and a completed stream.
+   - Linux: expect no `NGHTTP2_INTERNAL_ERROR` and a completed stream.
    - Keep model discovery (`GET /models`) as the control.
 3. If a client still fails, capture the connector binary path, connector logs,
    Cloudflare Ray IDs, client error code, request duration and size, and
    whether the client used IPv4/IPv6. Compare against direct origin access and
    a shorter stream.
 4. Do not apply `--protocol http2` to the app-bundle binary; it caused edge
-   closes and 502s here. If HTTP/2 is needed, use the standalone CLI binary and
-   verify `ha_connections` stays at 4.
+   closes and 502s in testing. If HTTP/2 is needed, use the standalone CLI
+   binary and verify `ha_connections` stays at 4.
 
 ## Plugin changes already committed
 
@@ -135,8 +125,7 @@ Rollback snapshots are recorded in the local gitignored `undo.md`.
   mode.
 - README and AGENTS document the tunnel connector binary fix and the Linux
   browser behavior.
-- Tests: 37 ZTNA + 12 regression tests pass. Headless DSH inference through the
-  tunnel returned `tunnel-ok` before the connector binary fix.
+- Tests: 37 ZTNA + 12 regression tests pass.
 
 ## Secret handling
 
