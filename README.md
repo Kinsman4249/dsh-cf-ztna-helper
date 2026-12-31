@@ -310,7 +310,7 @@ Keep the main key on the Models page (credential store) and put only backup keys
 - Review every upstream update for malware and telemetry before bumping pins. Upstream xsluck/dsh-llm-pi-ai-headers stays pinned at `0.6.0`; do not auto-update it.
 - The bootstrap scripts download only official Cloudflare GitHub release assets, verify the pinned SHA-256, install only under your home directory, and need no admin rights.
 - Cloudflare publishes no release checksums file. See [cloudflare/cloudflared issue #1617](https://github.com/cloudflare/cloudflared/issues/1617). The pinned digests above are the integrity check.
-- The upstream project [xsluck/dsh-llm-pi-ai-headers](https://github.com/xsluck/dsh-llm-pi-ai-headers) is pinned at package version `0.6.0`. Project changes are listed in [CHANGELOG.md](CHANGELOG.md) and handoff notes.
+- The upstream project [xsluck/dsh-llm-pi-ai-headers](https://github.com/xsluck/dsh-llm-pi-ai-headers) is pinned at upstream package version `0.6.0`. Project changes are listed in [CHANGELOG.md](CHANGELOG.md) and handoff notes.
 
 ### Pinned components
 
@@ -334,7 +334,7 @@ The plugin declares `engines.dsh` `^0.4.0-rc.1`, so DSH 0.4.0-rc.1 and 0.4.0-rc.
 
 | DSH version | Release or branch | Verification notes |
 |---|---|---|
-| `0.4.0-rc.2` | `main` (package `0.8.0`; upstream pin `0.6.0`) | Windows 11 VM 2026-12-31: 30 rotation + 37 ZTNA + 10 local sign-out + 14 regression tests pass; isolated Edge sign-in opened with `--user-data-dir` under the plugin profile, wrote app/org tokens, and auto-closed; sign-out removed tokens and profile and post-sign-out discovery failed closed; explicit sign-in restored access; a locked profile reported partial cleanup and cleared on retry. Earlier macOS desktop 2026-12-29 checks passed. |
+| `0.4.0-rc.2` | `main`, release `v0.15.0` (package `0.15.0`; upstream pin `0.6.0`) | Windows 11 VM 2026-12-31: 30 rotation + 37 ZTNA + 10 local sign-out + 14 regression tests pass; isolated Edge sign-in opened with `--user-data-dir` under the plugin profile, wrote app/org tokens, and auto-closed; sign-out removed tokens and profile and post-sign-out discovery failed closed; explicit sign-in restored access; a locked profile reported partial cleanup and cleared on retry. macOS desktop 2026-12-31 origin refresh at `main` commit `7c592c4`: 37 ZTNA + 10 local sign-out + 14 regression tests pass (rotation script OK); throwaway Host `describe`/`cloudflare-check` HTTP 200 (summary `needs attention`; tunnel endpoint skipped, other checks ok); bundle accepted and row active after Host restart; no telemetry. Earlier macOS desktop 2026-12-29 checks passed. |
 | `0.4.0-rc.1` | `main` (package `0.8.0`; upstream pin `0.6.0`); `linux-0.4` keeps the rc.1-only `v0.13.0` line | Linux web 2026-12-30: 30 rotation + 37 ZTNA + 10 local sign-out + 14 regression tests pass; plugin manager lists the bundle with no compatibility error and row active under DSH 0.4.0-rc.1. Earlier live `describe` and `cloudflare-check` HTTP 200 verification remains. |
 
 ## Troubleshooting

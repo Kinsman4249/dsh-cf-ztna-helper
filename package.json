@@ -1,6 +1,6 @@
 {
   "name": "@Kinsman4249/dsh-cf-ztna-helper",
-  "version": "0.8.0",
+"version": "0.15.0",
   "description": "Cloudflare ZTNA Helper connects DeepSeek Harness to Cloudflare Access protected /v1/ endpoints without token copying or manual header setup. Automatic browser sign-in, CF_Authorization refresh, model discovery, custom request headers, API key rotation, and the official llm-pi-ai adapter kept intact.",
   "type": "module",
   "main": "lib/index.js",
