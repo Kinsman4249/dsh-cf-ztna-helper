@@ -162,7 +162,7 @@ test('README and AGENTS document pins, telemetry, and the companion no-telemetry
   assert.doesNotMatch(readme, /[\u2014\u2018\u2019\u201C\u201D\u{1F300}-\u{1FAFF}\u2600-\u27BF\u2B00-\u2BFF]/u)
 })
 
-test('README and AGENTS document tunnel transport and Linux browser fallback', () => {
+test('README and AGENTS document tunnel connector binary fix and Linux browser fallback', () => {
   const readme = read('./README.md')
   const agents = read('./AGENTS.md')
   const notes = read('./docs/tunnel-inference.md')
@@ -179,12 +179,24 @@ test('README and AGENTS document tunnel transport and Linux browser fallback', (
   assert.match(agents, /X-Generic/)
   assert.match(agents, /cloudflared issues #1852 and #1861/)
   assert.match(readme, /docs\/tunnel-inference\.md/)
+  assert.match(readme, /standalone CLI binary/)
+  assert.match(readme, /auto-updates enabled on the Mac tunnel host/)
+  assert.match(readme, /pinned to cloudflared 2026\.12\.2/)
+  assert.match(readme, /app-bundle binary/)
   assert.match(notes, /TUNNEL_TRANSPORT_PROTOCOL=http2/)
   assert.match(notes, /UND_ERR_SOCKET/)
   assert.match(notes, /NGHTTP2_INTERNAL_ERROR/)
   assert.match(notes, /cloudflared\/issues\/1852/)
   assert.match(notes, /cloudflared\/issues\/1861/)
+  assert.match(notes, /standalone CLI binary/)
+  assert.match(notes, /auto-updates enabled on the Mac tunnel host/)
+  assert.match(notes, /pinned\s+2026\.12\.2/)
+  assert.match(notes, /app-bundle binary/)
   assert.match(notes, /Pickup checklist/)
+  assert.match(agents, /standalone Developer ID-signed cloudflared CLI binary/)
+  assert.match(agents, /Enable cloudflared auto-updates on the Mac tunnel host only/)
+  assert.match(agents, /pinned 2026\.12\.2/)
+  assert.match(agents, /app-bundle binary/)
 })
 
 test('plugin friendly name and descriptions match package and locale metadata', () => {
