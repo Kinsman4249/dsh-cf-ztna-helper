@@ -100,6 +100,24 @@ test('Windows installer scripts contain the pinned components and expected behav
   assert.match(uninstall, /plugin --profile \$profileName remove '@Kinsman4249\/dsh-cf-ztna-helper'/)
 })
 
+test('Windows installer ignores leftover DSH data folders when detecting an installation', () => {
+  const install = read('./windows/install.ps1')
+  assert.match(install, /function Get-DshInstallRoots \{/)
+  const findFn = install.match(/function Find-DshCli \{[\s\S]*?\n\}/)
+  assert.ok(findFn)
+  assert.match(findFn[0], /foreach \(\$root in Get-DshInstallRoots\)/)
+  const testFn = install.match(/function Test-DshInstalled \{[\s\S]*?\n\}/)
+  assert.ok(testFn)
+  const body = testFn[0]
+  assert.match(body, /Find-DshCli/)
+  assert.match(body, /Get-DshInstallRoots/)
+  assert.match(body, /DeepSeek Harness\.exe/)
+  assert.match(body, /-PathType Leaf/)
+  const code = body.split('\n').filter((line) => !line.trim().startsWith('#')).join('\n')
+  assert.doesNotMatch(code, /profiles/)
+  assert.doesNotMatch(code, /\$dshHome/)
+})
+
 test('bootstrap.ps1 avoids PowerShell parser hazards fixed for Windows', () => {
   const bootstrap = read('./bootstrap.ps1')
   assert.doesNotMatch(bootstrap, /\$asset:/)

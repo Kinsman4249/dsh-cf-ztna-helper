@@ -68,30 +68,7 @@ function Test-Admin {
   }
 }
 
-function Find-DshCli {
-  $found = @()
-  if (-not [string]::IsNullOrWhiteSpace($env:DSH_CLI)) {
-    $cmd = Get-Command $env:DSH_CLI -ErrorAction SilentlyContinue
-    if ($null -ne $cmd) {
-      foreach ($value in @($cmd.Source, $cmd.Path, $cmd.Name)) {
-        if (-not [string]::IsNullOrWhiteSpace($value)) { $found += $value }
-      }
-    } elseif (Test-Path -LiteralPath $env:DSH_CLI -PathType Leaf) {
-      $found += $env:DSH_CLI
-    }
-  }
-  foreach ($name in @('dsh', 'dsh.cmd', 'dsh.exe')) {
-    $cmd = Get-Command $name -ErrorAction SilentlyContinue
-    if ($null -ne $cmd) {
-      foreach ($value in @($cmd.Source, $cmd.Path, $cmd.Name)) {
-        if (-not [string]::IsNullOrWhiteSpace($value)) { $found += $value }
-      }
-    }
-  }
-  foreach ($candidate in $found) {
-    if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
-  }
-
+function Get-DshInstallRoots {
   $roots = @()
   $localAppData = [Environment]::GetEnvironmentVariable('LOCALAPPDATA')
   $programFiles = [Environment]::GetEnvironmentVariable('ProgramFiles')
@@ -117,6 +94,33 @@ function Find-DshCli {
       (Join-Path $userProfile 'AppData\Local\Programs\DeepSeek Harness')
     )
   }
+  return $roots
+}
+
+function Find-DshCli {
+  $found = @()
+  if (-not [string]::IsNullOrWhiteSpace($env:DSH_CLI)) {
+    $cmd = Get-Command $env:DSH_CLI -ErrorAction SilentlyContinue
+    if ($null -ne $cmd) {
+      foreach ($value in @($cmd.Source, $cmd.Path, $cmd.Name)) {
+        if (-not [string]::IsNullOrWhiteSpace($value)) { $found += $value }
+      }
+    } elseif (Test-Path -LiteralPath $env:DSH_CLI -PathType Leaf) {
+      $found += $env:DSH_CLI
+    }
+  }
+  foreach ($name in @('dsh', 'dsh.cmd', 'dsh.exe')) {
+    $cmd = Get-Command $name -ErrorAction SilentlyContinue
+    if ($null -ne $cmd) {
+      foreach ($value in @($cmd.Source, $cmd.Path, $cmd.Name)) {
+        if (-not [string]::IsNullOrWhiteSpace($value)) { $found += $value }
+      }
+    }
+  }
+  foreach ($candidate in $found) {
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+  }
+
   $relative = @(
     'dsh.cmd',
     'dsh.exe',
@@ -129,7 +133,7 @@ function Find-DshCli {
     'resources\app.asar.unpacked\cli\bin\dsh.cmd',
     'resources\app.asar.unpacked\cli\bin\dsh.exe'
   )
-  foreach ($root in $roots) {
+  foreach ($root in Get-DshInstallRoots) {
     if ([string]::IsNullOrWhiteSpace($root) -or -not (Test-Path -LiteralPath $root -PathType Container)) { continue }
     foreach ($rel in $relative) {
       $candidate = Join-Path $root $rel
@@ -145,25 +149,12 @@ function Find-DshCli {
 
 function Test-DshInstalled {
   if ($null -ne (Find-DshCli)) { return $true }
-  $dshHome = $env:DSH_HOME
-  if ([string]::IsNullOrWhiteSpace($dshHome)) {
-    $userProfile = [Environment]::GetEnvironmentVariable('USERPROFILE')
-    if (-not [string]::IsNullOrWhiteSpace($userProfile)) {
-      $dshHome = Join-Path $userProfile '.dsh'
-    }
-  }
-  if (-not [string]::IsNullOrWhiteSpace($dshHome) -and (Test-Path -LiteralPath (Join-Path $dshHome 'profiles') -PathType Container)) {
-    return $true
-  }
-  $localAppData = [Environment]::GetEnvironmentVariable('LOCALAPPDATA')
-  if (-not [string]::IsNullOrWhiteSpace($localAppData)) {
-    foreach ($dir in @(
-      (Join-Path $localAppData 'Programs\DeepSeek Harness'),
-      (Join-Path $localAppData 'DeepSeek Harness'),
-      (Join-Path $localAppData 'Programs\deepseek-harness')
-    )) {
-      if (Test-Path -LiteralPath $dir -PathType Container) { return $true }
-    }
+  # Leftover data folders such as %USERPROFILE%\.dsh\profiles and empty install
+  # directories can remain after uninstalling DeepSeek Harness. Count the app as
+  # installed only while its executable is still present.
+  foreach ($root in Get-DshInstallRoots) {
+    if ([string]::IsNullOrWhiteSpace($root) -or -not (Test-Path -LiteralPath $root -PathType Container)) { continue }
+    if (Test-Path -LiteralPath (Join-Path $root 'DeepSeek Harness.exe') -PathType Leaf) { return $true }
   }
   return $false
 }
