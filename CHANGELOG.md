@@ -4,6 +4,20 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-31
+
+### Added
+
+- Added `plugin/signin-browser.mjs` for isolated profile detection, launch, per-hostname child tracking, Windows taskkill/POSIX process-group termination, and profile deletion.
+- Added `plugin/local-signout.mjs` for serialized local-only token/companion cleanup, cancellation of active logins, profile deletion, partial-result warnings, and fail-closed state.
+- Added loopback-only POST `/api/dsh-cf-ztna-helper/cloudflare-signout`, `localSignOut` in describe, fail-closed request/discovery behavior, and the Model Extensions Sign out on this computer card with English/Chinese copy.
+- Added `test-local-signout.mjs`, updated login/UI regression tests, installer module lists, README, and AGENTS decisions. Real Windows 11 VM acceptance still pending.
+
+### Changed
+
+- Cloudflared sign-in now suppresses its own browser launcher, waits for the printed login URL, opens the plugin-owned isolated profile, and auto-closes the tracked window when login ends.
+- After successful sign-out, automatic sign-in stays blocked (`signin-required-after-signout`) until the user explicitly clicks Start Cloudflare Access sign-in in Model Extensions; that explicit login clears the post-sign-out block without bypassing incomplete cleanup.
+
 ## [0.14.4] - 2026-12-30
 
 ### Fixed
