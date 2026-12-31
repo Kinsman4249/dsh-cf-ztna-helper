@@ -4,6 +4,12 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.14.4] - 2026-12-30
+
+### Fixed
+
+- Windows installer: `Test-DshInstalled` now counts DeepSeek Harness only when `Find-DshCli` finds a `dsh` CLI or `DeepSeek Harness.exe` exists in a known install root; a leftover `%USERPROFILE%\.dsh\profiles` folder or an empty install directory after uninstalling DeepSeek Harness no longer reports it as installed. Added regression assertions plus README and AGENTS notes.
+
 ## [0.14.3] - 2026-12-30
 
 ### Changed
