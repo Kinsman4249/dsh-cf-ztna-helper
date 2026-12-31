@@ -165,6 +165,7 @@ test('README and AGENTS document pins, telemetry, and the companion no-telemetry
 test('README and AGENTS document tunnel transport and Linux browser fallback', () => {
   const readme = read('./README.md')
   const agents = read('./AGENTS.md')
+  const notes = read('./docs/tunnel-inference.md')
   assert.match(readme, /TUNNEL_TRANSPORT_PROTOCOL=http2/)
   assert.match(readme, /--protocol http2/)
   assert.match(readme, /NGHTTP2_INTERNAL_ERROR/)
@@ -177,6 +178,13 @@ test('README and AGENTS document tunnel transport and Linux browser fallback', (
   assert.match(agents, /TUNNEL_TRANSPORT_PROTOCOL=http2/)
   assert.match(agents, /X-Generic/)
   assert.match(agents, /cloudflared issues #1852 and #1861/)
+  assert.match(readme, /docs\/tunnel-inference\.md/)
+  assert.match(notes, /TUNNEL_TRANSPORT_PROTOCOL=http2/)
+  assert.match(notes, /UND_ERR_SOCKET/)
+  assert.match(notes, /NGHTTP2_INTERNAL_ERROR/)
+  assert.match(notes, /cloudflared\/issues\/1852/)
+  assert.match(notes, /cloudflared\/issues\/1861/)
+  assert.match(notes, /Pickup checklist/)
 })
 
 test('plugin friendly name and descriptions match package and locale metadata', () => {
