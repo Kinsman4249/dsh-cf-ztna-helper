@@ -173,23 +173,27 @@ export function cloudflareAccessCookie(config, section) {
     throw new Error('No Cloudflare Access tunnel provider detected; configure a provider baseURL behind Cloudflare Access or set cloudflareAccess.provider')
   }
   const loginUrl = access.loginUrl ?? (typeof access.hostname === 'string' ? `https://${access.hostname}` : '')
+  const manual = () => manualLoginCommand(
+    findCloudflared({ cloudflaredPath: access.cloudflaredPath }) ?? cachedCloudflaredPath(),
+    loginUrl,
+  )
   const file = newestAccessTokenFile(access.tokenGlob)
   if (file === undefined) {
-    throw new Error(`Cloudflare Access token file not found for pattern "${access.tokenGlob}"; run cloudflared access login ${loginUrl}`)
+    throw new Error(`Cloudflare Access token file not found for pattern "${access.tokenGlob}"; run ${manual()}`)
   }
   const token = readAccessTokenFromFile(file)
   let payload
   try {
     payload = decodeJwtPayload(token)
   } catch {
-    throw new Error(`Cloudflare Access token file "${path.basename(file)}" is not a valid JWT; run cloudflared access login ${loginUrl}`)
+    throw new Error(`Cloudflare Access token file "${path.basename(file)}" is not a valid JWT; run ${manual()}`)
   }
   const exp = typeof payload.exp === 'number' ? payload.exp : undefined
   if (exp === undefined) {
-    throw new Error(`Cloudflare Access token has no expiry; run cloudflared access login ${loginUrl}`)
+    throw new Error(`Cloudflare Access token has no expiry; run ${manual()}`)
   }
   if (exp <= Math.floor(Date.now() / 1000) + 30) {
-    throw new Error(`Cloudflare Access token expired; run cloudflared access login ${loginUrl}`)
+    throw new Error(`Cloudflare Access token expired; run ${manual()}`)
   }
   return `${access.cookieName}=${token}`
 }
@@ -510,19 +514,20 @@ function learnZtnaTarget({ provider, challenge, baseURL, section, config }) {
   return entry
 }
 
-function cloudflareSignInRequired(hostname, loginUrl, reason, mode = 'started') {
+function cloudflareSignInRequired(hostname, loginUrl, reason, mode = 'started', manualCommand) {
   const detail = typeof reason === 'string' && reason.length > 0 ? ` (${reason})` : ''
+  const manual = manualCommand ?? manualLoginCommand('cloudflared', loginUrl)
   if (mode === 'prompted') {
     return new Error(
       `Cloudflare Access sign-in required for "${hostname}"${detail}. ` +
       `A sign-in confirmation prompt or Model Extensions notice was requested in DSH; confirm it to open a browser window, ` +
-      `or start sign-in from Model Extensions. If no prompt is visible, run: cloudflared access login ${loginUrl}`,
+      `or start sign-in from Model Extensions. If no prompt is visible, run: ${manual}`,
     )
   }
   return new Error(
     `Cloudflare Access sign-in required for "${hostname}"${detail}. ` +
     `A browser sign-in was started; finish signing in, then retry the request. ` +
-    `If no browser opened, run: cloudflared access login ${loginUrl}`,
+    `If no browser opened, run: ${manual}`,
   )
 }
 
@@ -1073,7 +1078,7 @@ async function probeZtnaDiscovery({ ctx, settings, logger, config, request, base
       .filter(part => part !== undefined)
       .join(', ')
     const htmlHint = /html/i.test(contentType)
-      ? ` The reply looks like an HTML page; if this endpoint is behind Cloudflare Access, sign in first: cloudflared access login ${target.loginUrl}`
+      ? ` The reply looks like an HTML page; if this endpoint is behind Cloudflare Access, sign in first: ${manualSignInCommand(target)}`
       : ''
     throw new Error(`${url} did not answer with JSON (${details}).${htmlHint}`)
   }
@@ -1182,6 +1187,7 @@ function observingFetch(baseFetch, { provider, baseURL, config, settings, logger
     const learned = learnZtnaTarget({ provider, challenge, baseURL, section, config })
     if (learned !== undefined) {
       const userInitiated = requestMeta?.purpose === undefined
+      const manual = manualSignInCommand({ ...learned, cloudflaredPath: access.cloudflaredPath })
       void ensureCloudflareSignIn({
         ctx,
         target: { ...learned, cloudflaredPath: access.cloudflaredPath },
@@ -1194,13 +1200,13 @@ function observingFetch(baseFetch, { provider, baseURL, config, settings, logger
         throw new Error(
           `Cloudflare Access challenge detected for "${learned.hostname}" on provider "${provider}". ` +
           'A sign-in confirmation prompt or Model Extensions notice was requested in DSH; confirm it to open a browser window, ' +
-          `or start sign-in from Model Extensions. If no prompt is visible, run: cloudflared access login ${learned.loginUrl}`,
+          `or start sign-in from Model Extensions. If no prompt is visible, run: ${manual}`,
         )
       }
       throw new Error(
         `Cloudflare Access challenge detected for "${learned.hostname}" on provider "${provider}". ` +
         `A browser sign-in was started; finish signing in, then retry the request. ` +
-        `If no browser opened, run: cloudflared access login ${learned.loginUrl}`,
+        `If no browser opened, run: ${manual}`,
       )
     }
     throw new Error(
@@ -1956,14 +1962,16 @@ export function apply(ctx, config = {}) {
   const access = cloudflareAccessOf(config, readSection(ctx.settings))
   if (access.enabled) {
     ctx.on('llm-pi-ai/request-headers', (request, headers, next) => {
-      rememberRequestMeta(request)
       const target = ztnaTargetFor({
         provider: request.provider,
         baseURL: request.baseURL,
         section: readSection(ctx.settings),
         config,
       })
-      if (target === undefined) return next()
+      if (target === undefined) {
+        rememberRequestMeta(request)
+        return next()
+      }
       let cookie
       try {
         cookie = cookieForHostname(target.hostname, target.cookieName, target.tokenGlob)
@@ -1983,11 +1991,13 @@ export function apply(ctx, config = {}) {
           source: 'request',
           reason,
         }).catch(() => {})
+        const manual = manualSignInCommand(target)
         throw cloudflareSignInRequired(
           target.hostname,
           target.loginUrl,
           reason,
           userInitiated ? 'started' : 'prompted',
+          manual,
         )
       }
       headers.set('cookie', cookie)
@@ -1995,6 +2005,10 @@ export function apply(ctx, config = {}) {
       // oMLX streaming path terminates when that compressed response is
       // combined with node's default User-Agent. Identity keeps SSE plain.
       headers.set('accept-encoding', target.acceptEncoding)
+      // Record routing metadata only after cookie injection succeeds. A failed
+      // hook never reaches fetch, so recording earlier would leave a stale
+      // purpose for the next request and could misclassify its sign-in mode.
+      rememberRequestMeta(request)
       return next()
     })
     // The Models page probe uses the runtime's discovery method, not the

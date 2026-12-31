@@ -312,23 +312,23 @@ export function cookieForHostname(hostname, cookieName = 'CF_Authorization', tok
     : `~/.cloudflared/${host}-*-token`
   const file = newestAccessTokenFile(glob)
   if (file === undefined) {
-    throw new Error(`No Cloudflare Access token for ${host}; sign in with: cloudflared access login ${loginUrl}`)
+    throw new Error(`No Cloudflare Access token for ${host}; sign in with: ${manualLoginCommand('cloudflared', loginUrl)}`)
   }
   let token
   try {
     token = readAccessTokenFromFile(file)
   } catch (error) {
-    throw new Error(`Could not read the Cloudflare Access token for ${host}: ${error instanceof Error ? error.message : String(error)}; run: cloudflared access login ${loginUrl}`)
+    throw new Error(`Could not read the Cloudflare Access token for ${host}: ${error instanceof Error ? error.message : String(error)}; run: ${manualLoginCommand('cloudflared', loginUrl)}`)
   }
   let payload
   try {
     payload = decodeJwtPayload(token)
   } catch {
-    throw new Error(`Cloudflare Access token for ${host} is not a valid JWT; run: cloudflared access login ${loginUrl}`)
+    throw new Error(`Cloudflare Access token for ${host} is not a valid JWT; run: ${manualLoginCommand('cloudflared', loginUrl)}`)
   }
   const exp = typeof payload?.exp === 'number' ? payload.exp : undefined
   if (exp === undefined || exp <= Math.floor(Date.now() / 1000) + 30) {
-    throw new Error(`Cloudflare Access token for ${host} is expired or has no expiry; run: cloudflared access login ${loginUrl}`)
+    throw new Error(`Cloudflare Access token for ${host} is expired or has no expiry; run: ${manualLoginCommand('cloudflared', loginUrl)}`)
   }
   return `${cookieName}=${token}`
 }
@@ -620,10 +620,23 @@ function shellQuote(value) {
  * Build the manual command with the actual resolved binary path. When the
  * plugin downloaded cloudflared into its cache, bare `cloudflared` is not on
  * PATH and would fail in the user's shell.
+ *
+ * On Linux, cloudflared opens the browser through xdg-open, which honors
+ * BROWSER. If the inherited BROWSER is invalid, include the repaired browser
+ * in the manual command so copying it into a shell still opens a window.
  */
-export function manualLoginCommand(binary, loginUrl) {
+export function manualLoginCommand(binary, loginUrl, {
+  env = process.env,
+  platform = process.platform,
+  spawnSync = nodeSpawnSync,
+  existsSync = fs.existsSync,
+} = {}) {
   const executable = typeof binary === 'string' && binary.trim().length > 0 ? binary.trim() : 'cloudflared'
-  return `${shellQuote(executable)} access login ${shellQuote(loginUrl)}`
+  const base = `${shellQuote(executable)} access login ${shellQuote(loginUrl)}`
+  if (platform === 'darwin' || platform === 'win32') return base
+  const repaired = loginEnvironment({ env, platform, spawnSync, existsSync })
+  if (repaired.note === undefined || typeof repaired.env.BROWSER !== 'string') return base
+  return `BROWSER=${shellQuote(repaired.env.BROWSER)} ${base}`
 }
 
 function binaryNote(binary, source) {
@@ -634,7 +647,17 @@ function binaryNote(binary, source) {
 function commandExists(command, { spawnSync = nodeSpawnSync, existsSync = fs.existsSync } = {}) {
   const text = String(command).trim()
   if (text.length === 0) return undefined
-  if (text.includes('/') || text.includes('\\')) return existsSync(text) ? text : undefined
+  if (text.includes('/') || text.includes('\\')) {
+    if (!existsSync(text)) return undefined
+    // existsSync is not enough: a BROWSER path that is not executable fails
+    // inside xdg-open even though the file exists.
+    try {
+      fs.accessSync(text, fs.constants.X_OK)
+      return text
+    } catch {
+      return undefined
+    }
+  }
   try {
     const result = spawnSync('sh', ['-c', 'command -v "$1"', 'sh', text], { encoding: 'utf8', timeout: 2000 })
     const found = (result.stdout || '').trim().split(/\r?\n/)[0]
@@ -671,6 +694,11 @@ export function loginEnvironment({
     const found = commandExists(candidate, { spawnSync, existsSync })
     if (found === undefined) continue
     child.BROWSER = found
+    // xdg-open ignores BROWSER when XDG_CURRENT_DESKTOP names a desktop such
+    // as GNOME, KDE, or XFCE. Force its generic dispatcher so the repaired
+    // browser can be used instead of a DE-specific opener. This only affects
+    // the cloudflared child.
+    child.XDG_CURRENT_DESKTOP = 'X-Generic'
     const note = `BROWSER "${rawBrowser}" is not executable; using "${found}" to open the Cloudflare Access sign-in page.`
     logger?.warn?.(`dsh-cf-ztna-helper: ${note}`)
     return { env: child, note }
@@ -730,7 +758,7 @@ function extractLoginUrl(output) {
   return match[0].replace(/[),.;]+$/, '')
 }
 
-function signInStartedMessage(hostname, loginUrl, binary, binarySource, browserNote) {
+function signInStartedMessage(hostname, loginUrl, binary, binarySource, browserNote, manualCommand) {
   const parts = [
     `Cloudflare Access sign-in started for ${hostname}.`,
     'Finish signing in in the browser, then retry the request.',
@@ -738,7 +766,7 @@ function signInStartedMessage(hostname, loginUrl, binary, binarySource, browserN
   const download = binaryNote(binary, binarySource)
   if (download !== undefined) parts.push(download)
   if (typeof browserNote === 'string' && browserNote.length > 0) parts.push(browserNote)
-  parts.push(`If no browser opens, run: ${manualLoginCommand(binary, loginUrl)}`)
+  parts.push(`If no browser opens, run: ${manualCommand ?? manualLoginCommand(binary, loginUrl)}`)
   return parts.join(' ')
 }
 
@@ -776,7 +804,7 @@ export function ensureCloudflareLogin(options = {}) {
   const targetUrl = typeof loginUrl === 'string' && loginUrl.trim().length > 0 ? loginUrl.trim() : `https://${host}`
   const existing = loginLocks.get(host)
   if (existing !== undefined) {
-    const command = manualLoginCommand(existing.binary, targetUrl)
+    const command = existing.manualCommand ?? manualLoginCommand(existing.binary, targetUrl)
     const download = binaryNote(existing.binary, existing.binarySource)
     const note = existing.browserNote
     const result = {
@@ -802,6 +830,7 @@ export function ensureCloudflareLogin(options = {}) {
     child: undefined,
     binary: undefined,
     binarySource: undefined,
+    manualCommand: undefined,
     browserNote: undefined,
   }
   loginLocks.set(host, lock)
@@ -831,7 +860,7 @@ export function ensureCloudflareLogin(options = {}) {
       return {
         ok: false,
         code: 'no-cloudflared',
-        message: `cloudflared is not installed on PATH or in the known install locations and could not be downloaded for ${host}; install cloudflared (or set cloudflareAccess.cloudflaredPath) or run: cloudflared access login ${targetUrl}`,
+        message: `cloudflared is not installed on PATH or in the known install locations and could not be downloaded for ${host}; install cloudflared (or set cloudflareAccess.cloudflaredPath) or run: ${manualLoginCommand('cloudflared', targetUrl, { env, platform, spawnSync: browserSpawnSync, existsSync })}`,
       }
     }
     lock.binary = binary
@@ -885,6 +914,13 @@ export function ensureCloudflareLogin(options = {}) {
       logger,
     })
     lock.browserNote = loginEnv.note
+    lock.manualCommand = manualLoginCommand(binary, targetUrl, {
+      env,
+      platform,
+      spawnSync: browserSpawnSync,
+      existsSync,
+    })
+    const manualCommand = lock.manualCommand
 
     let child
     try {
@@ -928,7 +964,7 @@ export function ensureCloudflareLogin(options = {}) {
         finish({
           ok: false,
           code: 'login-failed',
-          message: `Cloudflare Access sign-in failed for ${host} (${detail}); retry with: ${manualLoginCommand(binary, targetUrl)}`,
+          message: `Cloudflare Access sign-in failed for ${host} (${detail}); retry with: ${manualCommand}`,
         })
       }
     })
@@ -937,7 +973,7 @@ export function ensureCloudflareLogin(options = {}) {
       finish({
         ok: false,
         code: 'timeout',
-        message: `Cloudflare Access sign-in timed out after ${minutes} minute(s) for ${host}; retry with: ${manualLoginCommand(binary, targetUrl)}`,
+        message: `Cloudflare Access sign-in timed out after ${minutes} minute(s) for ${host}; retry with: ${manualCommand}`,
       }, true)
     }, timeoutMs)
     timer.unref?.()
@@ -945,7 +981,7 @@ export function ensureCloudflareLogin(options = {}) {
     const started = {
       ok: true,
       code: 'login-started',
-      message: signInStartedMessage(host, targetUrl, binary, binarySource, loginEnv.note),
+      message: signInStartedMessage(host, targetUrl, binary, binarySource, loginEnv.note, manualCommand),
       binary,
       binarySource,
       ...(loginEnv.note !== undefined ? { browserNote: loginEnv.note } : {}),

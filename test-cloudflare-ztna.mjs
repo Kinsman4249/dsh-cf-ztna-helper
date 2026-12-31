@@ -546,7 +546,7 @@ test('resolveCloudflaredInfo distinguishes an installed binary from the verified
   assert.deepEqual(downloaded, { path: path.join(cacheDir, 'cloudflared'), source: 'downloaded' })
 })
 
-test('loginEnvironment repairs an invalid BROWSER and leaves valid or empty values alone', () => {
+test('loginEnvironment repairs an invalid BROWSER and leaves valid or empty values alone', (t) => {
   const fakeSpawnSync = (command, args) => {
     const candidate = args[args.length - 1]
     if (candidate === 'brave') return { status: 0, stdout: '/usr/sbin/brave\n' }
@@ -558,6 +558,7 @@ test('loginEnvironment repairs an invalid BROWSER and leaves valid or empty valu
     spawnSync: fakeSpawnSync,
   })
   assert.equal(repaired.env.BROWSER, '/usr/sbin/brave')
+  assert.equal(repaired.env.XDG_CURRENT_DESKTOP, 'X-Generic')
   assert.match(repaired.note, /BROWSER "cachy-browser" is not executable/)
 
   const valid = loginEnvironment({
@@ -584,14 +585,40 @@ test('loginEnvironment repairs an invalid BROWSER and leaves valid or empty valu
     spawnSync: () => { throw new Error('should not probe on macOS') },
   })
   assert.equal(mac.env.BROWSER, 'cachy-browser')
+
+  // A BROWSER path that exists but is not executable must also be repaired.
+  const nonExecutable = path.join(tempDir(t), 'not-a-browser')
+  fs.writeFileSync(nonExecutable, '#!/bin/sh\nexit 0\n', { mode: 0o644 })
+  const badPath = loginEnvironment({
+    env: { BROWSER: nonExecutable },
+    platform: 'linux',
+    spawnSync: fakeSpawnSync,
+  })
+  assert.equal(badPath.env.BROWSER, '/usr/sbin/brave')
+  assert.equal(badPath.env.XDG_CURRENT_DESKTOP, 'X-Generic')
+  assert.match(badPath.note, new RegExp(`BROWSER "${nonExecutable.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}" is not executable`))
 })
 
 test('manualLoginCommand uses the resolved binary path', () => {
   assert.equal(
-    manualLoginCommand('/home/tester/.dsh/cache/cloudflared/2026.12.2/cloudflared', 'https://host.example.test'),
+    manualLoginCommand('/home/tester/.dsh/cache/cloudflared/2026.12.2/cloudflared', 'https://host.example.test', { env: {}, platform: 'linux' }),
     '/home/tester/.dsh/cache/cloudflared/2026.12.2/cloudflared access login https://host.example.test',
   )
-  assert.equal(manualLoginCommand('cloudflared', 'https://host.example.test'), 'cloudflared access login https://host.example.test')
+  assert.equal(
+    manualLoginCommand('cloudflared', 'https://host.example.test', { env: {}, platform: 'linux' }),
+    'cloudflared access login https://host.example.test',
+  )
+  // Invalid BROWSER on Linux is carried into the manual fallback command.
+  assert.equal(
+    manualLoginCommand('/home/tester/cloudflared', 'https://host.example.test', {
+      env: { BROWSER: 'cachy-browser' },
+      platform: 'linux',
+      spawnSync: (command, args) => args[args.length - 1] === 'brave'
+        ? { status: 0, stdout: '/usr/sbin/brave\n' }
+        : { status: 1, stdout: '' },
+    }),
+    'BROWSER=/usr/sbin/brave /home/tester/cloudflared access login https://host.example.test',
+  )
 })
 
 test('cloudflaredServiceStatus is guarded off-macOS and parses launchctl output on macOS', () => {
@@ -764,8 +791,10 @@ test('ensureCloudflareLogin repairs an invalid BROWSER in the spawned child envi
   assert.equal(result.binary, '/fake/cloudflared')
   assert.equal(result.binarySource, 'installed')
   assert.equal(fake.calls[0].options.env.BROWSER, '/usr/sbin/brave')
+  assert.equal(fake.calls[0].options.env.XDG_CURRENT_DESKTOP, 'X-Generic')
   assert.match(result.browserNote, /BROWSER "cachy-browser" is not executable/)
   assert.match(result.message, /BROWSER "cachy-browser" is not executable/)
+  assert.match(result.message, /BROWSER=\/usr\/sbin\/brave \/fake\/cloudflared access login https:\/\/browser-login\.example\.test/)
   assert.ok(logger.warnMessages.some((message) => message.includes('BROWSER "cachy-browser"')))
   child.emit('exit', 0, null)
 })
@@ -1088,7 +1117,7 @@ test('fetch wrapper detects manual/follow challenges, learns the provider, start
     ),
     (error) => {
       assert.match(error.message, /Cloudflare Access challenge detected for "new-ztna\.example\.test"/)
-      assert.match(error.message, /cloudflared access login https:\/\/new-ztna\.example\.test/)
+      assert.match(error.message, /access login https:\/\/new-ztna\.example\.test/)
       return true
     },
   )
@@ -1204,6 +1233,70 @@ test('fetch wrapper prompts for an auxiliary request challenge and opens directl
   assert.ok(explicitError instanceof Error)
   assert.match(explicitError.message, /browser sign-in was started/)
   assert.ok(await waitForFile(logFile, `access login https://${host}`))
+})
+
+test('a failed request-headers sign-in does not poison the next request sign-in mode', async (t) => {
+  if (process.platform === 'win32') return
+  const dir = tempDir(t)
+  const { script, logFile } = makeFakeCloudflared(dir)
+  const host = 'ztna-stale-meta.example.test'
+  const config = {
+    cloudflareAccess: {
+      enabled: true,
+      provider: 'ztna-stale',
+      tokenGlob: path.join(dir, `${host}-*-token`),
+      loginUrl: `https://${host}`,
+      cloudflaredPath: script,
+    },
+  }
+  const made = makeContext({ providers: { 'ztna-stale': { baseURL: `https://${host}/v1` } } })
+  const adapter = makeAdapter((model, context, options) => options.fetch(`https://${host}/v1/models`, {}))
+  made.ctx.llm.adapters.set('pi-ai', { adapter: adapter.adapter })
+  apply(made.ctx, config)
+  const snap = adapter.adapter.current()
+  const handler = made.handlers.get('llm-pi-ai/request-headers')
+
+  // Missing token with a background purpose throws and starts login. It must
+  // not leave its purpose queued for the next request.
+  assert.throws(
+    () => handler({ provider: 'ztna-stale', baseURL: `https://${host}/v1`, purpose: 'session-title' }, new Headers(), () => {}),
+    /Cloudflare Access sign-in required/,
+  )
+  // A background request prompts instead of opening a browser.
+  assert.equal(fs.existsSync(logFile), false)
+
+  // A valid token now lets ordinary inference inject headers and record its
+  // own purpose (undefined) for the fetch wrapper.
+  writeTokenFile(dir, host, 'kid-valid', makeJwt(Math.floor(Date.now() / 1000) + 3600))
+  const headers = new Headers()
+  handler({ provider: 'ztna-stale', baseURL: `https://${host}/v1` }, headers, () => {})
+  assert.match(headers.get('cookie') ?? '', /^CF_Authorization=/)
+  assert.equal(headers.get('accept-encoding'), 'identity')
+
+  // The challenge is now treated as ordinary user inference (direct sign-in),
+  // not as the stale background purpose.
+  const challengeResponse = () => ({
+    ok: false,
+    status: 302,
+    url: `https://${host}/v1/models`,
+    headers: new Headers({
+      location: `https://team.cloudflareaccess.com/cdn-cgi/access/login/${host}?kid=abc`,
+    }),
+  })
+  await assert.rejects(
+    () => snap.models.streamSimple(
+      { provider: 'ztna-stale', baseUrl: `https://${host}/v1` },
+      {},
+      { fetch: async () => challengeResponse() },
+    ),
+    (error) => {
+      assert.match(error.message, /browser sign-in was started/)
+      assert.doesNotMatch(error.message, /sign-in confirmation prompt/)
+      return true
+    },
+  )
+  const logText = await waitForFile(logFile, `access login https://${host}`)
+  assert.ok(logText.includes(`access login https://${host}`))
 })
 
 // -- model discovery: Cloudflare-aware error and browser sign-in --

@@ -162,6 +162,23 @@ test('README and AGENTS document pins, telemetry, and the companion no-telemetry
   assert.doesNotMatch(readme, /[\u2014\u2018\u2019\u201C\u201D\u{1F300}-\u{1FAFF}\u2600-\u27BF\u2B00-\u2BFF]/u)
 })
 
+test('README and AGENTS document tunnel transport and Linux browser fallback', () => {
+  const readme = read('./README.md')
+  const agents = read('./AGENTS.md')
+  assert.match(readme, /TUNNEL_TRANSPORT_PROTOCOL=http2/)
+  assert.match(readme, /--protocol http2/)
+  assert.match(readme, /NGHTTP2_INTERNAL_ERROR/)
+  assert.match(readme, /ERR_HTTP2_STREAM_ERROR/)
+  assert.match(readme, /UND_ERR_SOCKET/)
+  assert.match(readme, /cloudflared\/issues\/1852/)
+  assert.match(readme, /cloudflared\/issues\/1861/)
+  assert.match(readme, /XDG_CURRENT_DESKTOP=X-Generic/)
+  assert.match(readme, /valid cached token/)
+  assert.match(agents, /TUNNEL_TRANSPORT_PROTOCOL=http2/)
+  assert.match(agents, /X-Generic/)
+  assert.match(agents, /cloudflared issues #1852 and #1861/)
+})
+
 test('plugin friendly name and descriptions match package and locale metadata', () => {
   const pkg = JSON.parse(read('./package.json'))
   const locale = JSON.parse(read('./locale/en.json'))
