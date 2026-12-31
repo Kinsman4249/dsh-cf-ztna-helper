@@ -4,6 +4,21 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-12-30
+
+### Changed
+
+- Widened `engines.dsh` and the DSH `peerDependencies` ranges from `^0.4.0-rc.2` to `^0.4.0-rc.1`, accepting DSH 0.4.0-rc.1 alongside 0.4.0-rc.2 after confirming the imported rc.1 and rc.2 core packages are byte-identical; updated AGENTS.md, the README compatibility table, and test-regression.mjs.
+- Consolidated the tunnel inference investigation notes from `docs/tunnel-inference.md` into the README Troubleshooting section, covering symptoms, root cause, connector fix, verification checklist, online guidance, plugin behavior, and secret handling; removed the tracked `docs/tunnel-inference.md` file and updated AGENTS.md and test-regression.mjs.
+- Documented the cloudflared connector fix: the app-bundle binary resets sustained streaming responses after about 3 seconds and its HTTP/2 connections are closed by the edge, while the standalone Developer ID-signed CLI binary with default QUIC keeps 4 HA connections and completes long streams; noted Linux and Windows client tunnel verification.
+
+### Fixed
+
+- Linux manual sign-in browser fallback: `manualLoginCommand` includes the repaired `BROWSER=...` prefix, `loginEnvironment` rejects non-executable `BROWSER` paths and sets `XDG_CURRENT_DESKTOP=X-Generic` so xdg-open honors `BROWSER` on GNOME/KDE/XFCE, and sign-in errors from cookie validation, request headers, challenges, discovery, and login completion use the resolved cloudflared path with the repaired browser command.
+- Request routing metadata is recorded only after cookie injection succeeds, so a failed request-headers hook cannot leave a stale purpose that misclassifies the next request's sign-in mode.
+- Made the ZTNA tests Windows-portable: the `findCloudflared` platform test builds the `~/.local` Linux expectation with `path.join` (Windows hosts return backslash paths from `expandHome`), the non-executable `BROWSER` sub-case is skipped on Windows, and the `cloudflared access login` assertions accept `cloudflared.exe` from the resolved cached binary on Windows.
+- Verified tunnel inference on Linux (DSH 0.4.0-rc.1 host) and Windows (agent-vm Windows 11 VM, Node 22.12, cloudflared 2026.12.2 auto-downloaded and SHA-verified): `npm test` passes 30 rotation + 37 ZTNA + 12 regression, discovery returns HTTP 200, and streaming `chat/completions` for `DeepSeek-V4.1-Flash-1214-oQ2h-ngram-mtp` returns HTTP 200 ending in `[DONE]` with content `tunnel-ok`.
+
 ## [0.14.2] - 2026-12-30
 
 ## [0.14.1] - 2026-12-30
