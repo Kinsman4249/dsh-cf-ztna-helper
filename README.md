@@ -291,10 +291,70 @@ The plugin declares `engines.dsh` `^0.4.0-rc.1`, so DSH 0.4.0-rc.1 and 0.4.0-rc.
 
 ## Troubleshooting
 
+### Tunnel inference failures
+
+Model discovery through a Cloudflare Access tunnel can work while inference fails with socket or stream errors:
+
+- Windows: `terminated: other side closed (UND_ERR_SOCKET)` after retries.
+- Linux: `terminated: Stream closed with error code NGHTTP2_INTERNAL_ERROR (ERR_HTTP2_STREAM_ERROR)` after retries.
+
+**Root cause.** A macOS connector launch agent was running the cloudflared app-bundle binary (`/Applications/Cloudflared.app/Contents/MacOS/cloudflared`) instead of the standalone Developer ID-signed CLI binary (for example `~/.local/bin/cloudflared`). Both reported cloudflared 2026.12.2, but the app-bundle binary behaved differently on the connector host:
+
+- With default QUIC, sustained streaming completions reset after about 3 seconds. curl reported `INTERNAL_ERROR` (HTTP/2 stream error) and the connector logged `unexpected EOF` on the origin connection.
+- With `--protocol http2`, all four connections registered with `protocol=http2`, then the edge closed every connection about 3 seconds later with `connection with edge closed`. Connections retried and flapped, `cloudflared_tunnel_ha_connections` stayed 0, and `/v1/models` returned 502.
+- With the standalone CLI binary and default QUIC, 4 HA connections stayed registered, 0 errors were logged, and long streaming completions finished with `[DONE]`.
+- The standalone CLI binary also kept HTTP/2 stable, so HTTP/2 was not required once the correct binary was used.
+
+The earlier hypothesis that large POST bodies alone were cut off over QUIC was incomplete. On the tested connector host:
+
+- Direct origin streams completed normally.
+- Through the app-bundle connector, invalid-JSON POSTs from 250KB to 1MB passed (422 in 0.5-1.25s), short streams passed, and sustained streams failed after about 3 seconds. The trigger was sustained response streaming, not request body size alone.
+- `Accept-Encoding: identity`, cloudflared-style `Host` and `User-Agent` headers, removing `--edge-bind-address`, and `--region us` did not change the app-bundle failure.
+
+**Fix on the connector host.** Run the standalone CLI binary with default QUIC and auto-updates enabled on the connector host:
+
+```text
+cloudflared tunnel [--edge-bind-address HOST_IP] run --token-file TOKEN_FILE
+```
+
+Use the standalone CLI path and keep any existing edge-bind-address and token-file arguments configured for the tunnel. The connector host receives cloudflared security updates automatically; the repository, plugin download fallback, and bootstrap scripts stay pinned to cloudflared 2026.12.2 for other machines.
+
+Verify the connector after restarting:
+
+- The launch agent plist is valid and launchd reports it running.
+- Startup logs show the standalone CLI path, `Initial protocol quic`, and four registered `protocol=quic` connections. Auto-update logging is enabled when auto-updates are configured.
+- `cloudflared_tunnel_ha_connections` is 4 and `cloudflared_tunnel_request_errors` is 0.
+- Discovery returns 200, a sustained streaming completion finishes with `[DONE]`, and a 1MB invalid POST returns 422 promptly.
+- The cached Cloudflare Access token is valid; if expired, sign in again.
+
+HTTP/2 remains available with `--protocol http2` or `TUNNEL_TRANSPORT_PROTOCOL=http2` for connector hosts where QUIC is unavailable, but verify `cloudflared_tunnel_ha_connections` stays at 4 and test a long stream. Do not apply `--protocol http2` to the app-bundle binary; it caused edge closes and 502s in testing. Forcing HTTP/1.1 in DSH or retrying the same request is not a reliable fix.
+
+**Client-side verification.** After the connector fix, test inference on Windows and Linux clients with the tunnel provider. Verified on Linux and Windows clients: discovery returned 200 and sustained streaming completions finished with `[DONE]`.
+
+1. Confirm the connector host is running the standalone CLI binary, not the app-bundle binary. Check the launch agent `ProgramArguments` and the running process path; startup logs should show `Initial protocol quic` and four connections.
+2. Test inference on Windows and Linux clients with the tunnel provider:
+   - Windows: expect no `UND_ERR_SOCKET` and a completed stream.
+   - Linux: expect no `NGHTTP2_INTERNAL_ERROR` and a completed stream.
+   - Keep model discovery (`GET /models`) as the control.
+3. If a client still fails, capture the connector binary path, connector logs, Cloudflare Ray IDs, client error code, request duration and size, and whether the client used IPv4/IPv6. Compare against direct origin access and a shorter stream.
+
+**Online guidance checked.**
+
+- Cloudflare run parameters confirm `--protocol http2` or `TUNNEL_TRANSPORT_PROTOCOL=http2` is valid for remotely managed tunnels, and QUIC is the recommended default: https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/run-parameters/#protocol
+- Cloudflare troubleshooting confirms outbound TCP/UDP port 7844 and notes that only one cloudflared service instance should run on a machine: https://developers.cloudflare.com/tunnel/troubleshooting/
+- Cloudflare's streaming guidance says responses are buffered unless the origin sends `Content-Type: text/event-stream`.
+- Related upstream reports describe transport instability symptoms but do not describe this app-bundle binary behavior: cloudflared issues [#1852](https://github.com/cloudflare/cloudflared/issues/1852) and [#1861](https://github.com/cloudflare/cloudflared/issues/1861).
+- Community reports also describe HTTP/2 connections closing with `connection with edge closed` on macOS and Windows; do not deploy HTTP/2 on the app-bundle binary as a fix.
+
+**Secret handling.** Do not print or commit `CF_Authorization` token values, API keys, tunnel tokens, or connector credentials. Capture only metadata and redacted headers in investigation artifacts.
+
+**Plugin behavior.** Linux manual sign-in commands include the repaired `BROWSER=...` prefix. Invalid or non-executable `BROWSER` values are repaired for the cloudflared child, and `XDG_CURRENT_DESKTOP=X-Generic` keeps `xdg-open` from ignoring `BROWSER` on GNOME/KDE/XFCE. Request routing metadata is recorded only after cookie injection succeeds, so a failed request-headers hook cannot poison the next request's sign-in mode.
+
+### Other issues
+
 - **A model listing says `did not answer with JSON` on a Cloudflare endpoint.** Update the plugin so the Models page discovery wrapper is loaded, restart DSH, and retry Fetch available models. You should see a Cloudflare Access sign-in error instead.
-- **Inference fails through the tunnel with `ERR_HTTP2_STREAM_ERROR` (`NGHTTP2_INTERNAL_ERROR`) on Linux or `UND_ERR_SOCKET` (`other side closed`) on Windows while model discovery still works.** First check which cloudflared binary the connector runs. On macOS, a launch agent using the app-bundle binary (`/Applications/Cloudflared.app/Contents/MacOS/cloudflared`) can reset sustained streaming responses after about 3 seconds; forcing `--protocol http2` on that binary also caused edge closes and 502s in testing. Run the Developer ID-signed standalone CLI binary from the official release (for example `~/.local/bin/cloudflared`) with default QUIC; keep auto-updates enabled on the connector host for security updates, while the repo and plugin download fallback stay pinned to cloudflared 2026.12.2. Then restart the connector and check startup logs for `Initial protocol quic` and four registered connections. HTTP/2 remains available with `--protocol http2` or `TUNNEL_TRANSPORT_PROTOCOL=http2` for connector hosts where QUIC is unavailable, but verify `cloudflared_tunnel_ha_connections` stays at 4 and test a long stream. Forcing HTTP/1.1 in DSH or retrying the same request is not a reliable fix. See the [Cloudflare run parameters](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/run-parameters/#protocol), cloudflared issues [#1852](https://github.com/cloudflare/cloudflared/issues/1852) and [#1861](https://github.com/cloudflare/cloudflared/issues/1861), and the tracked [tunnel inference investigation notes](docs/tunnel-inference.md).
 - **`cloudflared` is not found in your shell.** The plugin may be using its verified cache binary. The error message and manual fallback command include the full cached path. Add `~/.dsh/cache/cloudflared/2026.12.2` to PATH or run the bootstrap script to install cloudflared under `~/.local/bin`.
-- **The browser does not open on Linux.** `cloudflared access login` opens a browser only when sign-in is actually needed; with a valid cached token it returns the token silently, so no popup is expected. Check `BROWSER` and install a browser such as Brave, Chromium, Google Chrome, or Firefox. When `BROWSER` names a missing or non-executable command, the plugin repairs it for the cloudflared child from installed browser candidates, forces `XDG_CURRENT_DESKTOP=X-Generic` so `xdg-open` uses its generic path instead of GNOME/KDE/XFCE openers that ignore `BROWSER`, and includes the repaired `BROWSER=...` prefix in manual fallback commands. A valid or empty `BROWSER` is left unchanged. A browser needs `DISPLAY` or `WAYLAND_DISPLAY`; if neither is set, open the printed login URL on a desktop session.
+- **The browser does not open on Linux.** `cloudflared access login` opens a browser only when sign-in is actually needed; with a valid cached token it returns the token silently, so no popup is expected. Check `BROWSER` and install a browser such as Brave, Chromium, Google Chrome, or Firefox. When `BROWSER` names a missing or non-executable command, the plugin repairs it for the cloudflared child from installed browser candidates, forces `XDG_CURRENT_DESKTOP=X-Generic` so `xdg-open` uses its generic path instead of GNOME/KDE/XFCE openers that ignore `BROWSER`, and includes the repaired `BROWSER=...` prefix in manual fallback commands. A valid or empty `BROWSER` is left unchanged. A browser needs `DISPLAY` or `WAYLAND_DISPLAY`; if neither is set, open the printed login URL on a desktop session. The repaired `BROWSER` path and manual fallback were fixed in commit 7b8f27c.
 - **The gateway answers `401` after Cloudflare sign-in succeeds.** Cloudflare Access only gates the edge. Supply the origin API key in the provider configuration or the Models page discovery form.
 - **The tunnel check reports cloudflared missing.** The check counts both installed binaries and the verified cache at `~/.dsh/cache/cloudflared/2026.12.2/cloudflared`. If neither exists, install the official cloudflared client from [cloudflare/cloudflared releases](https://github.com/cloudflare/cloudflared/releases), or `brew install cloudflared` on macOS, then load or restart the launch agent `com.cloudflare.cloudflared`. For a tunnel connector running on another host, local metrics and the launch agent check do not apply; install or restart the standalone CLI binary there and use the binary fix above when inference resets.
 

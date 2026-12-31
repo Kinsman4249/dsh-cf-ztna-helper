@@ -458,21 +458,29 @@ test('darwin tgz extraction returns the cloudflared binary from a tiny in-memory
 // -- cross-platform resolution --
 test('findCloudflared is platform-aware and accepts injected existsSync/probe', () => {
   const seenPlatforms = []
+  // expandHome uses path.join, so on Windows hosts the ~/.local candidate uses
+  // backslashes while literal POSIX candidates stay as written. Build the
+  // expectations the same way for the test to be portable without changing
+  // the plugin.
+  const darwinPath = '/opt/homebrew/bin/cloudflared'
+  const linuxLocal = path.join('/home/tester/.local/bin/cloudflared')
+  const explicitPath = '/custom/bin/cloudflared'
+  const probePath = '/path/from/probe/cloudflared'
   const darwin = findCloudflared({
     platform: 'darwin',
     env: { HOME: '/Users/tester' },
-    existsSync: (candidate) => candidate === '/opt/homebrew/bin/cloudflared',
+    existsSync: (candidate) => candidate === darwinPath,
     probe: () => { throw new Error('probe should not run') },
   })
-  assert.equal(darwin, '/opt/homebrew/bin/cloudflared')
+  assert.equal(darwin, darwinPath)
 
   const linux = findCloudflared({
     platform: 'linux',
     env: { HOME: '/home/tester' },
-    existsSync: (candidate) => candidate === '/home/tester/.local/bin/cloudflared',
+    existsSync: (candidate) => candidate === linuxLocal,
     probe: () => undefined,
   })
-  assert.equal(linux, '/home/tester/.local/bin/cloudflared')
+  assert.equal(linux, linuxLocal)
 
   const winLocal = findCloudflared({
     platform: 'win32',
@@ -502,21 +510,21 @@ test('findCloudflared is platform-aware and accepts injected existsSync/probe', 
   const explicit = findCloudflared({
     cloudflaredPath: '/custom/bin/cloudflared',
     platform: 'linux',
-    existsSync: (candidate) => candidate === '/custom/bin/cloudflared',
+    existsSync: (candidate) => candidate === explicitPath,
     probe: () => undefined,
   })
-  assert.equal(explicit, '/custom/bin/cloudflared')
+  assert.equal(explicit, explicitPath)
 
   const viaProbe = findCloudflared({
     platform: 'linux',
     env: { HOME: '/home/tester' },
-    existsSync: (candidate) => candidate === '/path/from/probe/cloudflared',
+    existsSync: (candidate) => candidate === probePath,
     probe: (platform) => {
       seenPlatforms.push(platform)
       return '/path/from/probe/cloudflared\n'
     },
   })
-  assert.equal(viaProbe, '/path/from/probe/cloudflared')
+  assert.equal(viaProbe, probePath)
   assert.deepEqual(seenPlatforms, ['linux'])
 })
 
@@ -587,6 +595,9 @@ test('loginEnvironment repairs an invalid BROWSER and leaves valid or empty valu
   assert.equal(mac.env.BROWSER, 'cachy-browser')
 
   // A BROWSER path that exists but is not executable must also be repaired.
+  // Windows has no POSIX executable-bit semantics (accessSync(X_OK) succeeds
+  // for any readable file), so this assertion is Linux/macOS-only.
+  if (process.platform === 'win32') return
   const nonExecutable = path.join(tempDir(t), 'not-a-browser')
   fs.writeFileSync(nonExecutable, '#!/bin/sh\nexit 0\n', { mode: 0o644 })
   const badPath = loginEnvironment({
@@ -1049,7 +1060,7 @@ test('request-headers: missing/expired token starts fake login and throws action
   assert.ok(missingError instanceof Error)
   assert.match(missingError.message, /Cloudflare Access sign-in required/)
   assert.match(missingError.message, new RegExp(missingHost.replace(/\./g, '\\.')))
-  assert.match(missingError.message, new RegExp(`cloudflared access login https://${missingHost.replace(/\./g, '\\.')}`))
+  assert.match(missingError.message, new RegExp(`cloudflared(?:\.exe)? access login https://${missingHost.replace(/\./g, '\\.')}`))
   assert.ok(await waitForFile(logFile, `access login https://${missingHost}`))
 
   // Expired token case.
@@ -1498,7 +1509,7 @@ test('discovery wrapper explains an HTML reply instead of only saying it was not
         assert.match(error.message, /did not answer with JSON/)
         assert.match(error.message, /HTTP 200/)
         assert.match(error.message, /content-type "text\/html/)
-        assert.match(error.message, /cloudflared access login/)
+        assert.match(error.message, /cloudflared(?:\.exe)? access login/)
         return true
       },
     )
