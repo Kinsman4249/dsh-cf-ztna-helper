@@ -4,6 +4,16 @@ All notable changes to this fork are documented in this file.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-31
+
+### Changed
+
+- Local package version now tracks release tags (0.15.0 for v0.15.0); release workflow validates and stamps npm plugin versions.
+
+### Fixed
+
+- Corrected the tunnel inference troubleshooting notes: a macOS app-bundle cloudflared binary caused long-stream resets and HTTP/2 edge-close flapping; the standalone Developer ID-signed CLI binary with default QUIC fixes both. Connector hosts auto-update cloudflared while the repo/plugin pin remains 2026.12.2.
+
 ## [0.15.0] - 2026-12-31
 
 ### Added
